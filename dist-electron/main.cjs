@@ -74984,17 +74984,17 @@ function getSafeRemoteApiBase() {
     return null;
   }
 }
+var DEFAULT_WINDOWS_EXE_URL = "https://github.com/CloverFieldsMods/POP-Studio-EXE/releases/download/POP/POP.Studio.exe";
 function getSafeWindowsExeUrl() {
-  const raw = process.env.WINDOWS_EXE_URL?.trim() || process.env.VITE_WINDOWS_EXE_URL?.trim();
-  if (!raw) return null;
+  const raw = process.env.WINDOWS_EXE_URL?.trim() || process.env.VITE_WINDOWS_EXE_URL?.trim() || DEFAULT_WINDOWS_EXE_URL;
   try {
     const parsed = new URL(raw);
     if (parsed.protocol === "https:" || parsed.protocol === "http:") {
       return parsed.toString();
     }
-    return null;
+    return DEFAULT_WINDOWS_EXE_URL;
   } catch {
-    return null;
+    return DEFAULT_WINDOWS_EXE_URL;
   }
 }
 function findReleaseExe(releaseDir) {

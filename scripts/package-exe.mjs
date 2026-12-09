@@ -9,11 +9,13 @@ const rootDir = path.resolve(__dirname, "..");
 
 const args =
   process.platform === "win32"
-    ? ["--win", "--x64"]
+    ? ["--win", "--x64", "--publish", "never"]
     : [
         "--win",
         "portable",
         "--x64",
+        "--publish",
+        "never",
         "-c.win.signAndEditExecutable=false",
         "-c.compression=store",
       ];

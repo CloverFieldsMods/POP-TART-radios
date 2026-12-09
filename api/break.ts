@@ -97,10 +97,8 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
     });
 
     try {
-      const { audio, mimeType } = await synthesizeBanterAudio(
-        script.turns,
-        hosts,
-      );
+      const { audio, mimeType, ttsNotice, ttsQuotaExceeded } =
+        await synthesizeBanterAudio(script.turns, hosts);
       const payload: BreakResponse = {
         turns: script.turns,
         audio,
@@ -108,6 +106,8 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
         kind: script.kind,
         deepDive: script.deepDive,
         sources: script.sources,
+        ...(ttsNotice ? { ttsError: ttsNotice } : {}),
+        ...(ttsQuotaExceeded ? { ttsQuotaExceeded } : {}),
       };
       if (breakCache.size > 40) {
         const oldestKey = breakCache.keys().next().value;
