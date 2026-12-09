@@ -35,8 +35,10 @@ jobs:
       - name: Typecheck
         run: npm run lint
 
-      - name: Build Windows installers (.exe)
-        run: npm run build:exe
+- name: Build Windows installers (.exe)
+        run: |
+          npm run desktop:build
+          npx electron-builder --win --x64 --publish never
 
       - name: Verify .exe artifacts
         shell: pwsh
