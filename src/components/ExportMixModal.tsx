@@ -267,7 +267,7 @@ export default function ExportMixModal({
             }
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl liquid-glass-surface rounded-2xl p-5 sm:p-7 text-[var(--ps-ink)] my-auto max-h-[90vh] overflow-y-auto studio-scroll"
+            className="w-full max-w-xl liquid-glass-surface rounded-[28px] p-5 sm:p-7 text-[var(--ps-ink)] my-auto max-h-[90vh] overflow-y-auto studio-scroll"
           >
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-[var(--ps-border)]">
               <div>
@@ -290,7 +290,7 @@ export default function ExportMixModal({
                 disabled={isExporting}
                 onClick={onClose}
                 aria-label="Close export modal"
-                className="p-2 rounded-xl liquid-glass-control text-[var(--ps-muted)] hover:text-[var(--ps-ink)] disabled:opacity-40"
+                className="w-9 h-9 rounded-full liquid-glass-control flex items-center justify-center text-[var(--ps-muted)] hover:text-[var(--ps-ink)] disabled:opacity-40 shrink-0"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -300,7 +300,7 @@ export default function ExportMixModal({
               <div
                 role="radiogroup"
                 aria-label="Export mix scope"
-                className="mt-4 grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)]"
+                className="mt-4 grid grid-cols-2 gap-1.5 p-1.5 rounded-[22px] obsidian-dock"
               >
                 <button
                   type="button"
@@ -314,8 +314,8 @@ export default function ExportMixModal({
                   }}
                   className={
                     exportScope === "full"
-                      ? "rounded-xl px-3 py-2 text-left liquid-glass-control text-[var(--ps-ink)] transition-all"
-                      : "rounded-xl px-3 py-2 text-left text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors"
+                      ? "rounded-2xl px-3.5 py-2 text-left bg-white text-[#111318] shadow-sm transition-all"
+                      : "rounded-2xl px-3.5 py-2 text-left text-white/75 hover:text-white transition-colors"
                   }
                 >
                   <p className="text-xs font-semibold">Full Radio Show</p>
@@ -338,8 +338,8 @@ export default function ExportMixModal({
                   }}
                   className={
                     exportScope === "recorded"
-                      ? "rounded-xl px-3 py-2 text-left liquid-glass-control text-[var(--ps-ink)] transition-all"
-                      : "rounded-xl px-3 py-2 text-left text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors"
+                      ? "rounded-2xl px-3.5 py-2 text-left bg-white text-[#111318] shadow-sm transition-all"
+                      : "rounded-2xl px-3.5 py-2 text-left text-white/75 hover:text-white transition-colors"
                   }
                 >
                   <p className="text-xs font-semibold">Played So Far</p>
@@ -358,12 +358,18 @@ export default function ExportMixModal({
                   aria-hidden="true"
                   className={
                     exportScope === "full"
-                      ? "w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.85)] shrink-0"
+                      ? "w-8 h-8 rounded-full bento-mint flex items-center justify-center shrink-0"
                       : isRecording
-                        ? "w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.85)] shrink-0"
-                        : "w-2.5 h-2.5 rounded-full bg-current opacity-30 shrink-0"
+                        ? "w-8 h-8 rounded-full bg-rose-500/15 text-rose-600 flex items-center justify-center shrink-0"
+                        : "w-8 h-8 rounded-full liquid-glass-control text-[var(--ps-muted)] flex items-center justify-center shrink-0"
                   }
-                />
+                >
+                  {exportScope === "full" ? (
+                    <Radio className="w-4 h-4" />
+                  ) : (
+                    <Mic className="w-4 h-4" />
+                  )}
+                </span>
                 <div className="min-w-0">
                   {exportScope === "full" ? (
                     <>
@@ -402,7 +408,7 @@ export default function ExportMixModal({
                       vinylSfx.playSoftSwitch();
                       onToggleRecording();
                     }}
-                    className="px-2.5 py-1.5 rounded-lg liquid-glass-control text-xs font-medium text-[var(--ps-ink)] disabled:opacity-40"
+                    className="px-3 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-ink)] disabled:opacity-40"
                   >
                     {isRecording ? "Pause rec" : "Resume rec"}
                   </button>
@@ -416,7 +422,7 @@ export default function ExportMixModal({
                         setErrorMessage(null);
                         onClearRecording();
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg liquid-glass-subtle hover:text-[var(--ps-ink)] text-xs font-medium text-[var(--ps-muted)] disabled:opacity-40"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full liquid-glass-control hover:text-[var(--ps-ink)] text-xs font-medium text-[var(--ps-muted)] disabled:opacity-40"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Clear</span>
@@ -427,7 +433,7 @@ export default function ExportMixModal({
             </div>
 
             <div className="mt-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ps-muted)] mb-2">
+              <p className="text-xs font-semibold text-[var(--ps-muted)] mb-2">
                 {exportScope === "full"
                   ? `Full Show Lineup (${fullShowItems.length})`
                   : `Recorded Timeline (${timelineItems.length})`}
@@ -556,7 +562,7 @@ export default function ExportMixModal({
                     {progressPct}%
                   </span>
                 </div>
-                <div className="h-2 rounded-full bg-black/[0.08] dark:bg-white/[0.12] overflow-hidden">
+                <div className="h-2 rounded-full liquid-glass-subtle overflow-hidden">
                   <div
                     className="h-full bg-[var(--ps-accent)] transition-[width] duration-200"
                     style={{ width: `${progressPct}%` }}
@@ -572,11 +578,11 @@ export default function ExportMixModal({
             )}
 
             {exportResult && (
-              <div className="mt-4 rounded-2xl border border-emerald-300/60 bg-emerald-500/15 p-3.5 text-xs text-[var(--ps-ink)] space-y-2.5">
+              <div className="mt-4 rounded-2xl bento-mint p-3.5 text-xs space-y-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 min-w-0">
                     <CheckCircle2
-                      className="w-4 h-4 text-emerald-600 shrink-0"
+                      className="w-4 h-4 shrink-0"
                       aria-hidden="true"
                     />
                     <span className="truncate">
@@ -594,7 +600,7 @@ export default function ExportMixModal({
                   <a
                     href={exportResult.downloadUrl}
                     download={exportResult.filename}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shrink-0 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] font-semibold shrink-0 transition-colors"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Save WAV</span>
@@ -614,7 +620,7 @@ export default function ExportMixModal({
                 type="button"
                 disabled={isExporting}
                 onClick={onClose}
-                className="px-4 py-2 rounded-xl liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-ink)] disabled:opacity-40"
+                className="px-4 py-2 rounded-full liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-ink)] disabled:opacity-40"
               >
                 Close
               </button>
@@ -622,7 +628,7 @@ export default function ExportMixModal({
                 type="button"
                 disabled={isExporting || !canExport}
                 onClick={() => void handleExport()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] border border-[var(--ps-accent-border)] text-xs sm:text-sm font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs sm:text-sm font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
               >
                 {isExporting ? (
                   <>

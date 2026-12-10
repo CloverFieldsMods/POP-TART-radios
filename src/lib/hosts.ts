@@ -23,9 +23,9 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
     browserPitch: 0.88,
     browserRate: 0.97,
     neuralVoices: [
+      { voice: "en-US-AndrewMultilingualNeural", lang: "en-US" },
       { voice: "en-US-GuyNeural", lang: "en-US" },
       { voice: "en-US-EricNeural", lang: "en-US" },
-      { voice: "en-US-RogerNeural", lang: "en-US" },
     ],
     preferredKeywords: [
       "andrew",
@@ -68,9 +68,9 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
     browserPitch: 1.07,
     browserRate: 1.0,
     neuralVoices: [
+      { voice: "en-US-AvaMultilingualNeural", lang: "en-US" },
+      { voice: "en-US-EmmaMultilingualNeural", lang: "en-US" },
       { voice: "en-US-AriaNeural", lang: "en-US" },
-      { voice: "en-US-EmmaNeural", lang: "en-US" },
-      { voice: "en-US-AvaNeural", lang: "en-US" },
     ],
     preferredKeywords: [
       "emma",
@@ -111,8 +111,8 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
     browserPitch: 0.98,
     browserRate: 1.03,
     neuralVoices: [
+      { voice: "en-US-BrianMultilingualNeural", lang: "en-US" },
       { voice: "en-US-EricNeural", lang: "en-US" },
-      { voice: "en-US-GuyNeural", lang: "en-US" },
       { voice: "en-GB-RyanNeural", lang: "en-GB" },
     ],
     preferredKeywords: [
@@ -155,9 +155,9 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
     browserPitch: 1.03,
     browserRate: 0.96,
     neuralVoices: [
-      { voice: "en-US-AvaNeural", lang: "en-US" },
+      { voice: "en-US-EmmaMultilingualNeural", lang: "en-US" },
+      { voice: "en-US-AvaMultilingualNeural", lang: "en-US" },
       { voice: "en-US-MichelleNeural", lang: "en-US" },
-      { voice: "en-US-AriaNeural", lang: "en-US" },
     ],
     preferredKeywords: [
       "ava",
@@ -201,9 +201,9 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
     browserPitch: 0.83,
     browserRate: 0.94,
     neuralVoices: [
-      { voice: "en-US-RogerNeural", lang: "en-US" },
-      { voice: "en-US-EricNeural", lang: "en-US" },
       { voice: "en-US-GuyNeural", lang: "en-US" },
+      { voice: "en-US-RogerNeural", lang: "en-US" },
+      { voice: "en-US-AndrewMultilingualNeural", lang: "en-US" },
     ],
     preferredKeywords: [
       "roger",

@@ -122,7 +122,7 @@ export default function StudioCustomizerModal({
             }
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl liquid-glass-surface rounded-2xl p-5 sm:p-7 text-[var(--ps-ink)] my-auto max-h-[90vh] overflow-y-auto studio-scroll"
+            className="w-full max-w-2xl liquid-glass-surface rounded-[28px] p-5 sm:p-7 text-[var(--ps-ink)] my-auto max-h-[90vh] overflow-y-auto studio-scroll"
           >
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-[var(--ps-border)]">
               <div>
@@ -145,7 +145,7 @@ export default function StudioCustomizerModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Close studio customizer"
-                className="p-2 rounded-xl liquid-glass-control text-[var(--ps-muted)] hover:text-[var(--ps-ink)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                className="w-9 h-9 rounded-full liquid-glass-control flex items-center justify-center text-[var(--ps-muted)] hover:text-[var(--ps-ink)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -155,7 +155,7 @@ export default function StudioCustomizerModal({
             <div
               role="tablist"
               aria-label="Studio customization sections"
-              className="mt-4 flex items-center gap-1 p-1 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)] overflow-x-auto"
+              className="mt-4 flex items-center gap-1 p-1 rounded-full obsidian-dock overflow-x-auto"
             >
               {tabs.map(({ id, label, Icon }) => {
                 const selected = activeTab === id;
@@ -171,8 +171,8 @@ export default function StudioCustomizerModal({
                     }}
                     className={
                       selected
-                        ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                        : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
+                        ? "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white text-[#111318] shadow-sm text-xs font-semibold whitespace-nowrap shrink-0"
+                        : "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white whitespace-nowrap shrink-0 transition-colors"
                     }
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden={true} />
@@ -205,7 +205,7 @@ export default function StudioCustomizerModal({
                           }))
                         }
                         placeholder={playlistName || "POP Studio"}
-                        className="w-full rounded-xl liquid-glass-control px-3 py-2 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                        className="w-full rounded-2xl liquid-glass-subtle px-3.5 py-2.5 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                       />
                     </div>
 
@@ -228,7 +228,7 @@ export default function StudioCustomizerModal({
                           }))
                         }
                         placeholder="98.4 FM"
-                        className="w-full rounded-xl liquid-glass-control px-3 py-2 text-sm font-mono text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                        className="w-full rounded-2xl liquid-glass-subtle px-3.5 py-2.5 text-sm font-mono text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                       />
                     </div>
                   </div>
@@ -252,7 +252,7 @@ export default function StudioCustomizerModal({
                         }))
                       }
                       placeholder="Late Night Vinyl & Stories"
-                      className="w-full rounded-xl liquid-glass-control px-3 py-2 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                      className="w-full rounded-2xl liquid-glass-subtle px-3.5 py-2.5 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                     />
                   </div>
 
@@ -286,15 +286,15 @@ export default function StudioCustomizerModal({
                             }}
                             className={
                               selected
-                                ? "text-left p-3 rounded-2xl border border-[var(--ps-accent-border)] bg-[var(--ps-accent)]/12 backdrop-blur-md transition-all"
-                                : "text-left p-3 rounded-2xl liquid-glass-subtle hover:border-[var(--ps-ink)]/20 transition-all"
+                                ? "text-left p-3.5 rounded-2xl bento-lavender ring-2 ring-[var(--ps-accent)] transition-all"
+                                : "text-left p-3.5 rounded-2xl liquid-glass-subtle hover:border-[var(--ps-ink)]/20 transition-all"
                             }
                           >
                             <Icon className="w-4 h-4 mb-1.5 text-[var(--ps-ink)]" aria-hidden={true} />
                             <p className="text-xs font-semibold text-[var(--ps-ink)]">
                               {label}
                             </p>
-                            <p className="text-[11px] text-[var(--ps-muted)] mt-0.5">
+                            <p className={selected ? "text-[11px] text-[var(--ps-ink)]/75 mt-0.5" : "text-[11px] text-[var(--ps-muted)] mt-0.5"}>
                               {desc}
                             </p>
                           </button>
@@ -323,8 +323,8 @@ export default function StudioCustomizerModal({
                             }}
                             className={
                               selected
-                                ? "flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--ps-accent-border)] bg-[var(--ps-accent)]/30 text-left text-xs font-semibold text-[var(--ps-ink)]"
-                                : "flex items-center gap-2 px-3 py-2 rounded-xl liquid-glass-subtle text-left text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)]"
+                                ? "flex items-center gap-2 px-3 py-2 rounded-2xl bento-lavender ring-2 ring-[var(--ps-accent)] text-left text-xs font-semibold text-[var(--ps-ink)]"
+                                : "flex items-center gap-2 px-3 py-2 rounded-2xl liquid-glass-subtle text-left text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)]"
                             }
                           >
                             <span
@@ -363,7 +363,7 @@ export default function StudioCustomizerModal({
                             }}
                             className={
                               selected
-                                ? "text-left p-3.5 rounded-2xl border border-[var(--ps-accent-border)] bg-[var(--ps-accent)]/12 backdrop-blur-md transition-all"
+                                ? "text-left p-3.5 rounded-2xl bento-lavender ring-2 ring-[var(--ps-accent)] transition-all"
                                 : "text-left p-3.5 rounded-2xl liquid-glass-subtle hover:border-[var(--ps-ink)]/20 transition-all"
                             }
                           >
@@ -381,7 +381,7 @@ export default function StudioCustomizerModal({
                                 ))}
                               </div>
                             </div>
-                            <p className="text-xs text-[var(--ps-muted)] mt-1">
+                            <p className={selected ? "text-xs text-[var(--ps-ink)]/75 mt-1" : "text-xs text-[var(--ps-muted)] mt-1"}>
                               {theme.description}
                             </p>
                           </button>
@@ -425,8 +425,8 @@ export default function StudioCustomizerModal({
                             }}
                             className={
                               selected
-                                ? "inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border-2 border-[var(--ps-ink)] liquid-glass-control text-xs font-semibold text-[var(--ps-ink)]"
-                                : "inline-flex items-center gap-2 px-3 py-1.5 rounded-xl liquid-glass-subtle text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)]"
+                                ? "inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border-2 border-[var(--ps-ink)] liquid-glass-control text-xs font-semibold text-[var(--ps-ink)]"
+                                : "inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full liquid-glass-subtle text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)]"
                             }
                           >
                             <span
@@ -480,14 +480,14 @@ export default function StudioCustomizerModal({
                             }}
                             className={
                               selected
-                                ? "text-left p-3 rounded-2xl border border-[var(--ps-accent-border)] bg-[var(--ps-accent)]/12 transition-all"
-                                : "text-left p-3 rounded-2xl liquid-glass-subtle hover:border-[var(--ps-ink)]/20 transition-all"
+                                ? "text-left p-3.5 rounded-2xl bento-lavender ring-2 ring-[var(--ps-accent)] transition-all"
+                                : "text-left p-3.5 rounded-2xl liquid-glass-subtle hover:border-[var(--ps-ink)]/20 transition-all"
                             }
                           >
                             <p className="text-xs font-semibold text-[var(--ps-ink)]">
                               {opt.label}
                             </p>
-                            <p className="text-[11px] text-[var(--ps-muted)] mt-0.5">
+                            <p className={selected ? "text-[11px] text-[var(--ps-ink)]/75 mt-0.5" : "text-[11px] text-[var(--ps-muted)] mt-0.5"}>
                               {opt.desc}
                             </p>
                           </button>
@@ -681,7 +681,7 @@ export default function StudioCustomizerModal({
                         Choose between a two-host duo conversation or a single solo DJ.
                       </p>
                     </div>
-                    <div className="inline-flex items-center p-1 rounded-xl liquid-glass-subtle">
+                    <div className="inline-flex items-center p-1 rounded-full obsidian-dock">
                       {(
                         [
                           { id: "duo", label: "Duo" },
@@ -697,8 +697,8 @@ export default function StudioCustomizerModal({
                           }}
                           className={
                             draft.hostFormat === opt.id
-                              ? "px-3 py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)]"
-                              : "px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)]"
+                              ? "px-3.5 py-1.5 rounded-full bg-white text-[#111318] shadow-sm text-xs font-semibold whitespace-nowrap shrink-0"
+                              : "px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white whitespace-nowrap shrink-0"
                           }
                         >
                           {opt.label}
@@ -749,14 +749,14 @@ export default function StudioCustomizerModal({
                             }}
                             className={
                               selected
-                                ? "text-left p-3 rounded-2xl border border-[var(--ps-accent-border)] bg-[var(--ps-accent)]/12 transition-all"
-                                : "text-left p-3 rounded-2xl liquid-glass-subtle hover:border-[var(--ps-ink)]/20 transition-all"
+                                ? "text-left p-3.5 rounded-2xl bento-lavender ring-2 ring-[var(--ps-accent)] transition-all"
+                                : "text-left p-3.5 rounded-2xl liquid-glass-subtle hover:border-[var(--ps-ink)]/20 transition-all"
                             }
                           >
                             <p className="text-xs font-semibold text-[var(--ps-ink)]">
                               {opt.label}
                             </p>
-                            <p className="text-[11px] text-[var(--ps-muted)] mt-0.5">
+                            <p className={selected ? "text-[11px] text-[var(--ps-ink)]/75 mt-0.5" : "text-[11px] text-[var(--ps-muted)] mt-0.5"}>
                               {opt.desc}
                             </p>
                           </button>
@@ -784,7 +784,7 @@ export default function StudioCustomizerModal({
                         }))
                       }
                       placeholder="Example: Talk about 90s analog drum machines, roast cheesy lyrics playfully, or keep a late-night chill mood..."
-                      className="w-full rounded-xl liquid-glass-control px-3 py-2 text-xs leading-relaxed text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 resize-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                      className="w-full rounded-2xl liquid-glass-subtle px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 resize-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                     />
                   </div>
 
@@ -798,7 +798,7 @@ export default function StudioCustomizerModal({
                         onApply(sanitizeStudioSettings(draft));
                         onOpenHostModal();
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                     >
                       <Users className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Edit Voices &amp; Hosts</span>
@@ -807,11 +807,11 @@ export default function StudioCustomizerModal({
                 </div>
               )}
 
-              <div className="pt-3 border-t border-white/25 flex flex-wrap items-center justify-between gap-3">
+              <div className="pt-4 border-t border-[var(--ps-border)] flex flex-wrap items-center justify-between gap-3">
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Reset defaults</span>
@@ -821,13 +821,13 @@ export default function StudioCustomizerModal({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="px-4 py-2 rounded-xl liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    className="px-4 py-2 rounded-full liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs sm:text-sm font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs sm:text-sm font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
                     <Check className="w-4 h-4" aria-hidden="true" />
                     <span>Save studio settings</span>

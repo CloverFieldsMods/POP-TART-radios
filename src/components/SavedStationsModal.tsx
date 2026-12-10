@@ -121,12 +121,12 @@ export default function SavedStationsModal({
             }
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl liquid-glass-surface rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
+            className="w-full max-w-2xl liquid-glass-surface rounded-[28px] shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
           >
             {/* Header */}
             <div className="px-6 py-4 border-b border-[var(--ps-border)] flex items-center justify-between gap-4">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl liquid-glass-control flex items-center justify-center text-[var(--ps-accent)] shrink-0">
+                <div className="w-9 h-9 rounded-2xl bento-lavender flex items-center justify-center shrink-0">
                   <Bookmark className="w-4 h-4" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
@@ -180,12 +180,12 @@ export default function SavedStationsModal({
                         maxLength={64}
                         placeholder="Station or show name"
                         aria-label="Name for saved station"
-                        className="flex-1 min-w-0 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] border border-[var(--ps-border)] px-3.5 py-2 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                        className="flex-1 min-w-0 rounded-2xl liquid-glass-subtle px-3.5 py-2.5 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                       />
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="submit"
-                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                         >
                           <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Save Show</span>
@@ -193,7 +193,7 @@ export default function SavedStationsModal({
                         <button
                           type="button"
                           onClick={() => void handleShareClick("current", onShareCurrent)}
-                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                         >
                           {copiedId === "current" ? (
                             <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
@@ -264,7 +264,7 @@ export default function SavedStationsModal({
                           className="py-3.5 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-11 h-11 rounded-xl overflow-hidden border border-[var(--ps-border)] bg-black/5 dark:bg-white/10 shrink-0 flex items-center justify-center">
+                            <div className="w-11 h-11 rounded-xl overflow-hidden liquid-glass-subtle shrink-0 flex items-center justify-center">
                               {coverArt ? (
                                 <img
                                   src={coverArt}
@@ -312,7 +312,7 @@ export default function SavedStationsModal({
                                 onLoadStation(station);
                                 onClose();
                               }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                             >
                               <Play className="w-3 h-3 fill-current" aria-hidden="true" />
                               <span>Load</span>
@@ -326,7 +326,7 @@ export default function SavedStationsModal({
                                 )
                               }
                               aria-label={`Copy share link for ${station.name}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                             >
                               {copiedId === station.id ? (
                                 <Check
@@ -348,7 +348,7 @@ export default function SavedStationsModal({
                                 onDeleteStation(station.id);
                               }}
                               aria-label={`Delete ${station.name}`}
-                              className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--ps-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors shrink-0"
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--ps-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>

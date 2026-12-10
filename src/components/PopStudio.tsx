@@ -69,6 +69,7 @@ import {
   saveStudioSettings,
 } from "../lib/studioSettings";
 import { vinylSfx } from "../lib/sfx";
+import CrateOrbAssistant from "./CrateOrbAssistant";
 import ExportMixModal, { type FullShowTimelineItem } from "./ExportMixModal";
 import HostSelectorModal from "./HostSelectorModal";
 import PlayerDeckStage, { type DiscArtInfo } from "./PlayerDeckStage";
@@ -374,9 +375,12 @@ async function getLoadedSpeechVoices(): Promise<SpeechSynthesisVoice[]> {
     };
     const onChanged = () => finish();
     window.speechSynthesis.addEventListener?.("voiceschanged", onChanged);
-    window.setTimeout(finish, 350);
+    window.setTimeout(finish, 900);
   });
 }
+
+const SILENT_AUDIO_PRIME_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
 function VoiceBars({
   colorClass,
@@ -1883,8 +1887,10 @@ export default function PopStudio() {
       if (speechSupported && !hasEnglishVoice) {
         setTtsNotice((prev) =>
           prev
-            ? `${prev} No English Windows speech voice found—showing captions instead of non-English speech.`
-            : "No English system voice found and studio Gemini TTS is unconfigured—showing live host captions.",
+            ? prev.includes("English")
+              ? prev
+              : `${prev} Showing live host captions.`
+            : "Studio & neural audio unavailable—showing live host captions.",
         );
       }
 
@@ -2124,6 +2130,25 @@ export default function PopStudio() {
         const audio = audioRef.current;
         if (audio) {
           audio.pause();
+          // Prime HTMLAudioElement synchronously during user gesture so async break fetch won't lose autoplay permission
+          if (!audio.getAttribute("src")) {
+            try {
+              audio.volume = 0;
+              audio.src = SILENT_AUDIO_PRIME_URI;
+              const p = audio.play();
+              if (p && typeof p.then === "function") {
+                void p.then(() => {
+                  if (phaseRef.current === "loading-break") {
+                    audio.pause();
+                  }
+                }).catch(() => {
+                  // Ignore priming errors
+                });
+              }
+            } catch {
+              // Ignore priming errors
+            }
+          }
         }
         setPhase("loading-break");
         phaseRef.current = "loading-break";
@@ -2235,7 +2260,11 @@ export default function PopStudio() {
               setIsPlaying(true);
               isPlayingRef.current = true;
               return;
-            } catch {
+            } catch (playErr) {
+              const errName = playErr instanceof Error ? playErr.name : "";
+              if (errName === "NotAllowedError") {
+                setTtsNotice("Browser paused autoplay — click Play to hear host audio.");
+              }
               // Fall back cleanly to browser speech instead of skipping or halting commentary
             }
           }
@@ -3134,6 +3163,76 @@ export default function PopStudio() {
       revokeAllObjectUrls,
       songText,
     ],
+  );
+
+  const handleApplyOrbTracks = useCallback(
+    (
+      orbTracks: Track[],
+      meta: { note: string; stationTitle: string },
+    ) => {
+      if (orbTracks.length === 0) return;
+
+      cancelSkipFade();
+      cancelPrefetchTimer();
+      cancelBrowserSpeech();
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.removeAttribute("src");
+      }
+      revokeAllObjectUrls();
+      clearRecordedMix();
+      breakCacheRef.current.clear();
+      breakRoundNonceRef.current += 1;
+      sessionIdRef.current += 1;
+
+      const rundownLines = orbTracks
+        .map((track) => `${track.artist} - ${track.title}`)
+        .join("\n");
+
+      originalTracksRef.current = orbTracks;
+      setSongText(rundownLines);
+      setShowName(meta.stationTitle || "Orb Crate");
+      setCrateNote(meta.note || null);
+      setTracks(orbTracks);
+      tracksRef.current = orbTracks;
+      setCurrentIndex(0);
+      indexRef.current = 0;
+      setPhase("idle");
+      phaseRef.current = "idle";
+      setIsPlaying(false);
+      isPlayingRef.current = false;
+      setFailedArtIds({});
+      setTurns([]);
+      setTtsNotice(null);
+      setNotice(null);
+      setStudioView("arrange");
+      vinylSfx.playCrateShuffle();
+    },
+    [
+      cancelBrowserSpeech,
+      cancelPrefetchTimer,
+      cancelSkipFade,
+      clearRecordedMix,
+      revokeAllObjectUrls,
+    ],
+  );
+
+  const handleAppendOrbLines = useCallback(
+    (linesText: string, note: string) => {
+      const cleaned = linesText.trim();
+      if (!cleaned) return;
+      setSongText((prev) => {
+        const trimmedPrev = prev.trim();
+        return trimmedPrev ? `${trimmedPrev}\n${cleaned}` : cleaned;
+      });
+      setCrateSourceTab("tracklist");
+      if (note) {
+        setCrateNote(note);
+      }
+      setNotice(null);
+      vinylSfx.playCrateShuffle();
+    },
+    [],
   );
 
   const processLocalAudioFiles = useCallback(
@@ -4346,9 +4445,9 @@ export default function PopStudio() {
         aria-label="Match local audio files to crate tracks"
       />
 
-      {/* Clean 3-Zone Apple Toolbar Header */}
+      {/* Clean 3-Zone Pastel Toolbar Header */}
       <header className="sticky top-0 z-20 border-b liquid-glass-bar">
-        <div className="max-w-[1160px] mx-auto px-4 sm:px-8 h-14 flex items-center justify-between gap-3">
+        <div className="max-w-[1160px] mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-3">
           {/* Left: Station Mark & Live Status */}
           <div className="flex items-center gap-2.5 min-w-0 shrink-0">
             <button
@@ -4362,9 +4461,9 @@ export default function PopStudio() {
                 setStudioView("start");
               }}
               aria-label="Return to POP Studio start screen"
-              className="flex items-center gap-2.5 min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+              className="flex items-center gap-2.5 min-w-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
             >
-              <div className="w-8 h-8 rounded-lg border border-[var(--ps-border)] bg-black/5 dark:bg-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+              <div className="w-9 h-9 rounded-full border border-[var(--ps-border)] liquid-glass-subtle overflow-hidden shrink-0 flex items-center justify-center">
                 {!logoFailed ? (
                   <img
                     src="/src/assets/images/pop_studio_vinyl_logo_1796832504922.jpg"
@@ -4387,26 +4486,24 @@ export default function PopStudio() {
             <div
               role="status"
               aria-live="polite"
-              className="hidden sm:inline-flex items-center gap-1.5 pl-2 border-l border-[var(--ps-border)] text-[11px] font-medium text-[var(--ps-muted)] whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex items-center gap-1.5 pl-2.5 border-l border-[var(--ps-border)] text-[11px] font-medium text-[var(--ps-muted)] whitespace-nowrap shrink-0"
             >
-              <span
-                aria-hidden="true"
-                className={
-                  isOnAir
-                    ? "w-2 h-2 rounded-full bg-[#FA2D48]"
-                    : "w-2 h-2 rounded-full bg-current opacity-25"
-                }
-              />
+              {isOnAir && (
+                <span
+                  aria-hidden="true"
+                  className="w-2 h-2 rounded-full bg-[#FA2D48]"
+                />
+              )}
               <span className={isOnAir ? "text-[var(--ps-ink)] font-semibold" : ""}>
                 {isOnAir ? "On Air" : "Standby"}
               </span>
             </div>
           </div>
 
-          {/* Center: Clean Segmented View Switcher */}
+          {/* Center: Signature Obsidian Capsule View Switcher */}
           <nav
             aria-label="Studio workspace views"
-            className="hidden md:flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)] shrink-0"
+            className="hidden md:flex items-center gap-0.5 p-1 rounded-full obsidian-dock shrink-0"
           >
             <button
               type="button"
@@ -4420,11 +4517,11 @@ export default function PopStudio() {
               }}
               className={
                 studioView === "start"
-                  ? "inline-flex items-center gap-1 px-3 py-1 rounded-md liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                  : "inline-flex items-center gap-1 px-3 py-1 rounded-md text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0"
+                  ? "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm whitespace-nowrap shrink-0"
+                  : "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0"
               }
             >
-              <Home className="w-3 h-3" aria-hidden="true" />
+              <Home className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{isDesktopApp ? "Start Menu" : "Home"}</span>
             </button>
             <button
@@ -4439,8 +4536,8 @@ export default function PopStudio() {
               }}
               className={
                 studioView === "input"
-                  ? "px-3 py-1 rounded-md liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                  : "px-3 py-1 rounded-md text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0"
+                  ? "px-3.5 py-1.5 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm whitespace-nowrap shrink-0"
+                  : "px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0"
               }
             >
               Pick Music
@@ -4460,8 +4557,8 @@ export default function PopStudio() {
                   }}
                   className={
                     studioView === "arrange"
-                      ? "px-3 py-1 rounded-md liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                      : "px-3 py-1 rounded-md text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0"
+                      ? "px-3.5 py-1.5 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm whitespace-nowrap shrink-0"
+                      : "px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0"
                   }
                 >
                   Arrange
@@ -4475,8 +4572,8 @@ export default function PopStudio() {
                   }}
                   className={
                     studioView === "booth"
-                      ? "px-3 py-1 rounded-md liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                      : "px-3 py-1 rounded-md text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0"
+                      ? "px-3.5 py-1.5 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm whitespace-nowrap shrink-0"
+                      : "px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0"
                   }
                 >
                   On Air
@@ -4485,7 +4582,7 @@ export default function PopStudio() {
             )}
           </nav>
 
-          {/* Right: Quiet Toolbar Actions */}
+          {/* Right: Crisp Capsule Toolbar Actions */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -4495,7 +4592,7 @@ export default function PopStudio() {
               }}
               aria-label={`Saved stations and share links (${savedStations.length} saved)`}
               title="Saved Stations & Share Links"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-full whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
             >
               <Bookmark className="w-3.5 h-3.5 text-[var(--ps-muted)] shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">
@@ -4516,7 +4613,7 @@ export default function PopStudio() {
                   ? `Change host, currently ${hostA.name}`
                   : `Change commenters, currently ${hostA.name} and ${hostB.name}`
               }
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-full whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
             >
               <Users className="w-3.5 h-3.5 text-[var(--ps-muted)] shrink-0" aria-hidden="true" />
               <span className="max-w-[115px] sm:max-w-[150px] truncate">
@@ -4533,7 +4630,7 @@ export default function PopStudio() {
                 setIsCustomizerOpen(true);
               }}
               aria-label="Customize radio station, deck, theme, and mix"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-full whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--ps-muted)] shrink-0" aria-hidden="true" />
               <span className="hidden sm:inline">Customize</span>
@@ -4550,7 +4647,7 @@ export default function PopStudio() {
                     ? `Download ${exeDownload.filename} (${Math.round(exeDownload.sizeBytes / (1024 * 1024))} MB)`
                     : `Download ${exeDownload.filename}`
                 }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-full whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
               >
                 <Download className="w-3.5 h-3.5 text-[var(--ps-muted)] shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">Get App</span>
@@ -4629,8 +4726,8 @@ export default function PopStudio() {
               {/* Studio Prep Header */}
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div>
-                  <p className="text-xs font-mono text-[var(--ps-muted)]">
-                    STUDIO CRATE PREP · {studioSettings.stationFrequency || "98.4 FM"} ·{" "}
+                  <p className="text-xs font-medium text-[var(--ps-muted)]">
+                    Studio Crate Prep · {studioSettings.stationFrequency || "98.4 FM"} ·{" "}
                     {studioSettings.hostFormat === "solo"
                       ? hostA.name
                       : `${hostA.name} & ${hostB.name}`}
@@ -4647,7 +4744,7 @@ export default function PopStudio() {
                       vinylSfx.playSoftSwitch();
                       setStudioView("arrange");
                     }}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0 self-start sm:self-auto"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-full liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0 self-start sm:self-auto"
                   >
                     <ListMusic className="w-3.5 h-3.5 text-[var(--ps-muted)]" aria-hidden="true" />
                     <span>Return to Crate ({tracks.length})</span>
@@ -4657,14 +4754,35 @@ export default function PopStudio() {
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
                 {/* Left: 7-col Studio Crate Builder */}
-                <div className="lg:col-span-7 liquid-glass-surface rounded-3xl p-5 sm:p-7 flex flex-col justify-between gap-5">
+                <div className="lg:col-span-7 liquid-glass-surface rounded-[28px] p-5 sm:p-7 flex flex-col justify-between gap-5">
                   <div className="space-y-5">
-                    {/* Source Mode Tabs */}
+                    <CrateOrbAssistant
+                      stationName={studioSettings.stationName}
+                      prefersReducedMotion={prefersReducedMotion}
+                      rundownSeeds={
+                        tracks.length > 0
+                          ? tracks
+                              .slice(0, 3)
+                              .map((t) => `${t.artist} - ${t.title}`)
+                          : songText
+                              .split(/\r?\n/)
+                              .map((line) => line.trim())
+                              .filter(
+                                (line) =>
+                                  line.length > 0 && !/^https?:\/\//i.test(line),
+                              )
+                              .slice(0, 3)
+                      }
+                      onApplyTracks={handleApplyOrbTracks}
+                      onAppendToRundown={handleAppendOrbLines}
+                    />
+
+                    {/* Source Mode Capsule Tabs */}
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div
                         role="tablist"
                         aria-label="Music input source"
-                        className="inline-flex items-center p-1 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)]"
+                        className="inline-flex items-center gap-0.5 p-1 rounded-full obsidian-dock"
                       >
                         {(
                           [
@@ -4686,8 +4804,8 @@ export default function PopStudio() {
                               }}
                               className={
                                 active
-                                  ? "px-3.5 py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                                  : "px-3.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0"
+                                  ? "px-3.5 py-1.5 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm whitespace-nowrap shrink-0"
+                                  : "px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0"
                               }
                             >
                               {tab.label}
@@ -4731,7 +4849,7 @@ export default function PopStudio() {
                                 }}
                                 placeholder="Search or quick add (e.g. Smooth Operator Sade)"
                                 aria-label="Search catalog or quick add a song and artist"
-                                className="w-full rounded-xl bg-black/[0.03] dark:bg-white/[0.05] border border-[var(--ps-border)] pl-9 pr-3.5 py-2.5 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                                className="w-full rounded-2xl liquid-glass-subtle pl-9 pr-3.5 py-2.5 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                               />
                             </div>
                             <button
@@ -4740,7 +4858,7 @@ export default function PopStudio() {
                                 setSearchDropdownOpen(false);
                                 handleAddQuickSong();
                               }}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                             >
                               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                               <span>Add Track</span>
@@ -4751,7 +4869,7 @@ export default function PopStudio() {
                             <div
                               role="listbox"
                               aria-label="Matching songs"
-                              className="mt-2 rounded-2xl liquid-glass-surface border border-[var(--ps-border)] shadow-xl overflow-hidden divide-y divide-[var(--ps-border)]"
+                              className="mt-2 rounded-2xl liquid-glass-surface shadow-xl overflow-hidden divide-y divide-[var(--ps-border)]"
                             >
                               {isSearchingSongs && searchResults.length === 0 ? (
                                 <p className="px-3.5 py-2.5 text-xs text-[var(--ps-muted)]">
@@ -4763,9 +4881,9 @@ export default function PopStudio() {
                                     key={result.id}
                                     type="button"
                                     onClick={() => handleAddSearchResultToText(result)}
-                                    className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
+                                    className="w-full px-3.5 py-2.5 flex items-center gap-3 text-left hover:bg-black/[0.03] transition-colors"
                                   >
-                                    <div className="w-8 h-8 rounded-md overflow-hidden border border-[var(--ps-border)] bg-black/5 dark:bg-white/10 shrink-0 flex items-center justify-center">
+                                    <div className="w-8 h-8 rounded-xl overflow-hidden liquid-glass-subtle shrink-0 flex items-center justify-center">
                                       {result.art ? (
                                         <img
                                           src={result.art}
@@ -4786,7 +4904,7 @@ export default function PopStudio() {
                                         {result.year ? ` · ${result.year}` : ""}
                                       </p>
                                     </div>
-                                    <span className="text-[11px] font-semibold text-[var(--ps-accent)] shrink-0">
+                                    <span className="text-[11px] font-semibold text-[var(--ps-ink)] shrink-0">
                                       + Add
                                     </span>
                                   </button>
@@ -4821,7 +4939,7 @@ export default function PopStudio() {
                             value={songText}
                             onChange={(e) => setSongText(e.target.value)}
                             placeholder="Daft Punk - Get Lucky&#10;Get Lucky by Daft Punk&#10;Fleetwood Mac Dreams&#10;https://open.spotify.com/playlist/..."
-                            className="w-full rounded-2xl bg-black/[0.03] dark:bg-white/[0.05] border border-[var(--ps-border)] px-4 py-3 text-sm leading-relaxed text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] studio-scroll resize-y"
+                            className="w-full rounded-2xl liquid-glass-subtle px-4 py-3 text-sm leading-relaxed text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] studio-scroll resize-y"
                           />
                           <p className="mt-2 text-xs text-[var(--ps-muted)]">
                             Write any line with both song name and artist in any order, or paste public Spotify / Apple Music links.
@@ -4850,11 +4968,11 @@ export default function PopStudio() {
                         }}
                         className={
                           isDraggingAudio
-                            ? "rounded-2xl border-2 border-dashed border-[var(--ps-accent)] bg-[var(--ps-accent)]/10 p-8 sm:p-10 text-center transition-colors"
-                            : "rounded-2xl border-2 border-dashed border-[var(--ps-border)] bg-black/[0.02] dark:bg-white/[0.03] p-8 sm:p-10 text-center transition-colors"
+                            ? "rounded-[24px] border-2 border-dashed border-[var(--ps-accent)] bento-lavender p-8 sm:p-10 text-center transition-colors"
+                            : "rounded-[24px] border-2 border-dashed border-[var(--ps-border)] liquid-glass-subtle p-8 sm:p-10 text-center transition-colors"
                         }
                       >
-                        <div className="w-12 h-12 mx-auto rounded-2xl liquid-glass-control flex items-center justify-center text-[var(--ps-accent)]">
+                        <div className="w-12 h-12 mx-auto rounded-2xl liquid-glass-control flex items-center justify-center text-[var(--ps-ink)]">
                           <Upload className="w-5 h-5" aria-hidden="true" />
                         </div>
                         <h2 className="mt-4 font-display text-lg font-semibold text-[var(--ps-ink)]">
@@ -4868,7 +4986,7 @@ export default function PopStudio() {
                             type="button"
                             disabled={isBuildingPlaylist}
                             onClick={() => fileInputRef.current?.click()}
-                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-sm font-semibold transition-colors disabled:opacity-60"
+                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-sm font-semibold transition-colors disabled:opacity-60"
                           >
                             <Upload className="w-4 h-4" aria-hidden="true" />
                             <span>
@@ -4881,43 +4999,53 @@ export default function PopStudio() {
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {STARTER_CRATES.map((crate) => (
-                          <button
-                            key={crate.id}
-                            type="button"
-                            disabled={isBuildingPlaylist}
-                            onClick={() => {
-                              const text = crate.songs.join("\n");
-                              setSongText(text);
-                              void handleBuildPlaylist(text);
-                            }}
-                            className="group text-left p-4 rounded-2xl border border-[var(--ps-border)] bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-all flex flex-col justify-between gap-3 disabled:opacity-60"
-                          >
-                            <div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-display text-base font-semibold text-[var(--ps-ink)]">
-                                  {crate.title}
-                                </span>
-                                <span className="text-[11px] font-mono text-[var(--ps-muted)] shrink-0">
-                                  {crate.songs.length} tracks
-                                </span>
+                        {STARTER_CRATES.map((crate, crateIdx) => {
+                          const bentoVariants = [
+                            "bento-lavender",
+                            "bento-amber",
+                            "bento-sky",
+                            "bento-mint",
+                          ] as const;
+                          const bentoClass =
+                            bentoVariants[crateIdx % bentoVariants.length];
+                          return (
+                            <button
+                              key={crate.id}
+                              type="button"
+                              disabled={isBuildingPlaylist}
+                              onClick={() => {
+                                const text = crate.songs.join("\n");
+                                setSongText(text);
+                                void handleBuildPlaylist(text);
+                              }}
+                              className={`group text-left p-4 rounded-[24px] ${bentoClass} hover:scale-[1.01] transition-transform flex flex-col justify-between gap-3 disabled:opacity-60`}
+                            >
+                              <div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-display text-base font-semibold">
+                                    {crate.title}
+                                  </span>
+                                  <span className="text-[11px] font-mono tabular-nums opacity-75 shrink-0">
+                                    {crate.songs.length} tracks
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-xs opacity-80">
+                                  {crate.subtitle}
+                                </p>
                               </div>
-                              <p className="mt-1 text-xs text-[var(--ps-muted)]">
-                                {crate.subtitle}
-                              </p>
-                            </div>
-                            <div className="text-[11px] text-[var(--ps-muted)]/85 truncate border-t border-[var(--ps-border)] pt-2">
-                              {crate.songs.slice(0, 3).join(" · ")}
-                            </div>
-                          </button>
-                        ))}
+                              <div className="text-[11px] opacity-75 truncate border-t border-black/10 pt-2">
+                                {crate.songs.slice(0, 3).join(" · ")}
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
 
                     {notice && (
                       <div
                         role="alert"
-                        className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs sm:text-sm text-[var(--ps-ink)]"
+                        className="rounded-2xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs sm:text-sm text-[var(--ps-ink)]"
                       >
                         {notice}
                       </div>
@@ -4932,7 +5060,7 @@ export default function PopStudio() {
                         whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
                         disabled={isBuildingPlaylist}
                         onClick={() => handleBuildPlaylist()}
-                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] font-semibold text-sm disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] focus-visible:ring-offset-2"
+                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] font-semibold text-sm disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] focus-visible:ring-offset-2"
                       >
                         <ListMusic className="w-4 h-4" aria-hidden="true" />
                         <span>
@@ -4947,7 +5075,7 @@ export default function PopStudio() {
                           setSongText(SAMPLE_SONGS);
                           void handleBuildPlaylist(SAMPLE_SONGS);
                         }}
-                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl liquid-glass-control text-sm font-medium text-[var(--ps-ink)] disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full liquid-glass-control text-sm font-medium text-[var(--ps-ink)] disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                       >
                         <Sparkles className="w-3.5 h-3.5 text-[var(--ps-muted)]" aria-hidden="true" />
                         <span>Spin Sample Mix</span>
@@ -4968,211 +5096,252 @@ export default function PopStudio() {
                   </div>
                 </div>
 
-                {/* Right: 5-col Booth Rig & Show Prep Console */}
-                <aside className="lg:col-span-5 liquid-glass-surface rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-5">
-                  {/* Visual Hardware Preview */}
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between gap-3">
+                {/* Right: 5-col Photo-Top + White Sheet Booth Rig Card */}
+                <aside className="lg:col-span-5 liquid-glass-surface rounded-[28px] overflow-hidden flex flex-col">
+                  {/* Top Photo Hero */}
+                  <div className="relative aspect-[16/10] bg-black/15 shrink-0">
+                    <img
+                      src={
+                        studioSettings.deckMode === "cassette"
+                          ? "/src/assets/images/showcase_cassette_deck_1796914406447.jpg"
+                          : "/src/assets/images/showcase_vinyl_booth_1796914408123.jpg"
+                      }
+                      alt={
+                        studioSettings.deckMode === "cassette"
+                          ? "Cassette deck hardware preview"
+                          : "Vinyl turntable booth preview"
+                      }
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent"
+                    />
+                    <div className="absolute bottom-8 left-5 right-5 flex items-end justify-between gap-2 text-white">
                       <div>
-                        <div className="text-[11px] font-mono text-[var(--ps-muted)]">
-                          STATION DECK RIG
+                        <div className="text-[11px] font-medium text-white/75">
+                          Active Hardware
                         </div>
-                        <div className="font-display text-lg font-semibold text-[var(--ps-ink)]">
-                          {effectiveShowName}
+                        <div className="font-display text-lg font-semibold leading-tight">
+                          {studioSettings.deckMode === "cassette"
+                            ? "Cassette Tape Deck"
+                            : studioSettings.deckMode === "cd"
+                              ? "CD Jewel Tray"
+                              : studioSettings.deckMode === "radio"
+                                ? "Radio LCD Tuner"
+                                : studioSettings.deckMode === "carplay"
+                                  ? "CarPlay Console"
+                                  : "Vinyl Turntable"}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          vinylSfx.playSoftSwitch();
-                          setIsCustomizerOpen(true);
-                        }}
-                        className="px-2.5 py-1 rounded-lg liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                      >
-                        Studio Setup
-                      </button>
-                    </div>
-
-                    <div className="relative aspect-[16/9] rounded-2xl overflow-hidden border border-[var(--ps-border)] bg-black/15">
-                      <img
-                        src={
-                          studioSettings.deckMode === "cassette"
-                            ? "/src/assets/images/showcase_cassette_deck_1796914406447.jpg"
-                            : "/src/assets/images/showcase_vinyl_booth_1796914408123.jpg"
-                        }
-                        alt={
-                          studioSettings.deckMode === "cassette"
-                            ? "Cassette deck hardware preview"
-                            : "Vinyl turntable booth preview"
-                        }
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                      <div
-                        aria-hidden="true"
-                        className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent"
-                      />
-                      <div className="absolute bottom-3 left-3.5 right-3.5 flex items-end justify-between gap-2 text-white">
-                        <div>
-                          <div className="text-[10px] font-mono text-white/70">
-                            ACTIVE HARDWARE
-                          </div>
-                          <div className="text-sm font-semibold">
-                            {studioSettings.deckMode === "cassette"
-                              ? "Cassette Tape Deck"
-                              : studioSettings.deckMode === "cd"
-                                ? "CD Jewel Tray"
-                                : studioSettings.deckMode === "radio"
-                                  ? "Radio LCD Tuner"
-                                  : studioSettings.deckMode === "carplay"
-                                    ? "CarPlay Console"
-                                    : "Vinyl Turntable"}
-                          </div>
-                        </div>
-                        <span className="text-xs font-mono text-white/80">
-                          {studioSettings.stationFrequency || "98.4 FM"}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Quick 5-Deck Picker */}
-                    <div>
-                      <div className="text-xs font-medium text-[var(--ps-muted)] mb-2">
-                        Player Deck Look
-                      </div>
-                      <div className="grid grid-cols-5 gap-1.5">
-                        {(
-                          [
-                            { id: "vinyl", label: "Vinyl", icon: Disc3 },
-                            { id: "cassette", label: "Cassette", icon: CassetteTape },
-                            { id: "cd", label: "CD", icon: Disc },
-                            { id: "radio", label: "Radio", icon: Radio },
-                            { id: "carplay", label: "CarPlay", icon: Car },
-                          ] as const
-                        ).map((deck) => {
-                          const Icon = deck.icon;
-                          const active = studioSettings.deckMode === deck.id;
-                          return (
-                            <button
-                              key={deck.id}
-                              type="button"
-                              onClick={() => handleChangeDeckMode(deck.id)}
-                              className={
-                                active
-                                  ? "flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border-2 border-[var(--ps-accent)] bg-black/[0.04] dark:bg-white/[0.08] text-[11px] font-semibold text-[var(--ps-ink)]"
-                                  : "flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border border-[var(--ps-border)] hover:bg-black/[0.03] dark:hover:bg-white/[0.05] text-[11px] font-medium text-[var(--ps-muted)]"
-                              }
-                            >
-                              <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span className="truncate max-w-full">{deck.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <span className="text-xs font-mono tabular-nums text-white/85">
+                        {studioSettings.stationFrequency || "98.4 FM"}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Co-Host & Pacing Summary */}
-                  <div className="space-y-3 pt-4 border-t border-[var(--ps-border)]">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-mono text-[var(--ps-muted)]">
-                          ON-AIR LINEUP
+                  {/* Overlapping White Sheet */}
+                  <div className="relative -mt-5 rounded-t-[26px] liquid-glass-surface border-0 shadow-none p-5 sm:p-6 flex-1 flex flex-col justify-between gap-5">
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-medium text-[var(--ps-muted)]">
+                            Station Deck Rig
+                          </div>
+                          <div className="font-display text-lg font-semibold text-[var(--ps-ink)] truncate">
+                            {effectiveShowName}
+                          </div>
                         </div>
-                        <div className="text-sm font-semibold text-[var(--ps-ink)] truncate">
-                          {studioSettings.hostFormat === "solo"
-                            ? `${hostA.name} (Solo)`
-                            : `${hostA.name} & ${hostB.name}`}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          vinylSfx.playSoftSwitch();
-                          setIsHostModalOpen(true);
-                        }}
-                        className="px-2.5 py-1 rounded-lg liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                      >
-                        Change Hosts
-                      </button>
-                    </div>
-
-                    <div>
-                      <div className="text-xs font-medium text-[var(--ps-muted)] mb-1.5">
-                        Song Source Mode
-                      </div>
-                      <div
-                        role="radiogroup"
-                        aria-label="Song playback length mode"
-                        className="grid grid-cols-2 p-0.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)]"
-                      >
                         <button
                           type="button"
-                          role="radio"
-                          aria-checked={studioSettings.youtubeFullSongs}
-                          onClick={() => handleToggleYoutubeFullSongs(true)}
-                          className={
-                            studioSettings.youtubeFullSongs
-                              ? "inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)]"
-                              : "inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)]"
-                          }
+                          onClick={() => {
+                            vinylSfx.playSoftSwitch();
+                            setIsCustomizerOpen(true);
+                          }}
+                          className="px-3.5 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                         >
-                          <Youtube className="w-3.5 h-3.5 text-[#FF0000]" aria-hidden="true" />
-                          <span>Full Songs (YouTube)</span>
+                          Studio Setup
                         </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={!studioSettings.youtubeFullSongs}
-                          onClick={() => handleToggleYoutubeFullSongs(false)}
-                          className={
-                            !studioSettings.youtubeFullSongs
-                              ? "py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)]"
-                              : "py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)]"
-                          }
-                        >
-                          30s Previews
-                        </button>
+                      </div>
+
+                      {/* 3 Pastel Stat Tiles */}
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="bento-mint rounded-2xl p-3">
+                          <div className="text-[10px] font-medium opacity-75">
+                            Deck
+                          </div>
+                          <div className="mt-1 font-display text-sm font-semibold truncate">
+                            {studioSettings.deckMode === "cassette"
+                              ? "Cassette"
+                              : studioSettings.deckMode === "cd"
+                                ? "CD Tray"
+                                : studioSettings.deckMode === "radio"
+                                  ? "Radio"
+                                  : studioSettings.deckMode === "carplay"
+                                    ? "CarPlay"
+                                    : "Vinyl"}
+                          </div>
+                        </div>
+                        <div className="bento-sky rounded-2xl p-3">
+                          <div className="text-[10px] font-medium opacity-75">
+                            Hosts
+                          </div>
+                          <div className="mt-1 font-display text-sm font-semibold truncate">
+                            {studioSettings.hostFormat === "solo"
+                              ? hostA.name
+                              : `${hostA.name} & ${hostB.name}`}
+                          </div>
+                        </div>
+                        <div className="bento-amber rounded-2xl p-3">
+                          <div className="text-[10px] font-medium opacity-75">
+                            Audio
+                          </div>
+                          <div className="mt-1 font-display text-sm font-semibold truncate">
+                            {studioSettings.youtubeFullSongs ? "Full (YT)" : "30s"}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Quick 5-Deck Picker */}
+                      <div>
+                        <div className="text-xs font-medium text-[var(--ps-muted)] mb-2">
+                          Player Deck Look
+                        </div>
+                        <div className="grid grid-cols-5 gap-1.5">
+                          {(
+                            [
+                              { id: "vinyl", label: "Vinyl", icon: Disc3 },
+                              { id: "cassette", label: "Cassette", icon: CassetteTape },
+                              { id: "cd", label: "CD", icon: Disc },
+                              { id: "radio", label: "Radio", icon: Radio },
+                              { id: "carplay", label: "CarPlay", icon: Car },
+                            ] as const
+                          ).map((deck) => {
+                            const Icon = deck.icon;
+                            const active = studioSettings.deckMode === deck.id;
+                            return (
+                              <button
+                                key={deck.id}
+                                type="button"
+                                onClick={() => handleChangeDeckMode(deck.id)}
+                                className={
+                                  active
+                                    ? "flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-2xl bg-[var(--ps-accent)] text-[var(--ps-accent-ink)] text-[11px] font-semibold shadow-sm"
+                                    : "flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-2xl liquid-glass-control text-[11px] font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)]"
+                                }
+                              >
+                                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span className="truncate max-w-full">{deck.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
 
-                    <div>
-                      <div className="text-xs font-medium text-[var(--ps-muted)] mb-1.5">
-                        Commentary Pacing
+                    {/* Co-Host & Pacing Summary */}
+                    <div className="space-y-3 pt-4 border-t border-[var(--ps-border)]">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-medium text-[var(--ps-muted)]">
+                            On-Air Lineup
+                          </div>
+                          <div className="text-sm font-semibold text-[var(--ps-ink)] truncate">
+                            {studioSettings.hostFormat === "solo"
+                              ? `${hostA.name} (Solo)`
+                              : `${hostA.name} & ${hostB.name}`}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            vinylSfx.playSoftSwitch();
+                            setIsHostModalOpen(true);
+                          }}
+                          className="px-3.5 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                        >
+                          Change Hosts
+                        </button>
                       </div>
-                      <div
-                        role="radiogroup"
-                        aria-label="Commentary frequency"
-                        className="grid grid-cols-3 p-0.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)]"
-                      >
-                        {(
-                          [
-                            { value: "every", label: "Every song" },
-                            { value: "three", label: "Every 3" },
-                            { value: "chill", label: "Chill" },
-                          ] as const
-                        ).map((opt) => {
-                          const selected = banterMode === opt.value;
-                          return (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              onClick={() => {
-                                vinylSfx.playSoftSwitch();
-                                setBanterMode(opt.value);
-                              }}
-                              className={
-                                selected
-                                  ? "py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)]"
-                                  : "py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)]"
-                              }
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
+
+                      <div>
+                        <div className="text-xs font-medium text-[var(--ps-muted)] mb-1.5">
+                          Song Source Mode
+                        </div>
+                        <div
+                          role="radiogroup"
+                          aria-label="Song playback length mode"
+                          className="grid grid-cols-2 p-1 rounded-full obsidian-dock"
+                        >
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={studioSettings.youtubeFullSongs}
+                            onClick={() => handleToggleYoutubeFullSongs(true)}
+                            className={
+                              studioSettings.youtubeFullSongs
+                                ? "inline-flex items-center justify-center gap-1.5 py-1.5 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm"
+                                : "inline-flex items-center justify-center gap-1.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white"
+                            }
+                          >
+                            <Youtube className="w-3.5 h-3.5 text-[#FF0000]" aria-hidden="true" />
+                            <span>Full Songs (YT)</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={!studioSettings.youtubeFullSongs}
+                            onClick={() => handleToggleYoutubeFullSongs(false)}
+                            className={
+                              !studioSettings.youtubeFullSongs
+                                ? "py-1.5 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm"
+                                : "py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white"
+                            }
+                          >
+                            30s Previews
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-xs font-medium text-[var(--ps-muted)] mb-1.5">
+                          Commentary Pacing
+                        </div>
+                        <div
+                          role="radiogroup"
+                          aria-label="Commentary frequency"
+                          className="grid grid-cols-3 p-1 rounded-full obsidian-dock"
+                        >
+                          {(
+                            [
+                              { value: "every", label: "Every song" },
+                              { value: "three", label: "Every 3" },
+                              { value: "chill", label: "Chill" },
+                            ] as const
+                          ).map((opt) => {
+                            const selected = banterMode === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                onClick={() => {
+                                  vinylSfx.playSoftSwitch();
+                                  setBanterMode(opt.value);
+                                }}
+                                className={
+                                  selected
+                                    ? "py-1.5 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm"
+                                    : "py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white"
+                                }
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -5210,7 +5379,7 @@ export default function PopStudio() {
                     type="button"
                     disabled={tracks.length <= 1}
                     onClick={handleShuffleStagedTracks}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-ink)] disabled:opacity-45 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-ink)] disabled:opacity-45 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
                     <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Shuffle</span>
@@ -5220,7 +5389,7 @@ export default function PopStudio() {
                     <button
                       type="button"
                       onClick={() => matchFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                     >
                       <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Match MP3s</span>
@@ -5230,7 +5399,7 @@ export default function PopStudio() {
                   <button
                     type="button"
                     onClick={handleResetStagedOrder}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Reset</span>
@@ -5242,7 +5411,7 @@ export default function PopStudio() {
                       vinylSfx.playSoftSwitch();
                       setIsStationsModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
                     <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Save</span>
@@ -5255,7 +5424,7 @@ export default function PopStudio() {
                         vinylSfx.playSoftSwitch();
                         void handleShareCurrentStation();
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                     >
                       {shareCopied ? (
                         <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
@@ -5273,7 +5442,7 @@ export default function PopStudio() {
                       setNotice(null);
                       setStudioView("input");
                     }}
-                    className="md:hidden px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                    className="md:hidden px-3.5 py-2 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                   >
                     Edit songs
                   </button>
@@ -5282,7 +5451,7 @@ export default function PopStudio() {
                     type="button"
                     whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
                     onClick={() => void handleLaunchRadioFromCrate()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] font-semibold text-xs sm:text-sm transition-colors whitespace-nowrap shrink-0 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] focus-visible:ring-offset-2"
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] font-semibold text-xs sm:text-sm transition-colors whitespace-nowrap shrink-0 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] focus-visible:ring-offset-2"
                   >
                     <Radio className="w-4 h-4" aria-hidden="true" />
                     <span>Start Show</span>
@@ -5309,13 +5478,13 @@ export default function PopStudio() {
                     }}
                     placeholder="Search to add another song directly to this crate..."
                     aria-label="Search to add another song directly to this crate"
-                    className="w-full rounded-xl liquid-glass-subtle border border-[var(--ps-border)] pl-9 pr-3.5 py-2 text-xs sm:text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    className="w-full rounded-2xl liquid-glass-surface pl-9 pr-3.5 py-2.5 text-xs sm:text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   />
                 </div>
 
                 {(isSearchingArrange || arrangeSearchResults.length > 0) &&
                   arrangeSearchQuery.trim().length >= 2 && (
-                    <div className="mt-2 rounded-2xl liquid-glass-surface border border-[var(--ps-border)] overflow-hidden divide-y divide-[var(--ps-border)]">
+                    <div className="mt-2 rounded-2xl liquid-glass-surface overflow-hidden divide-y divide-[var(--ps-border)]">
                       {isSearchingArrange && arrangeSearchResults.length === 0 ? (
                         <p className="px-3.5 py-2 text-xs text-[var(--ps-muted)]">
                           Searching catalog…
@@ -5326,9 +5495,9 @@ export default function PopStudio() {
                             key={result.id}
                             type="button"
                             onClick={() => handleAddSearchTrackToArrange(result)}
-                            className="w-full px-3.5 py-2 flex items-center gap-3 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
+                            className="w-full px-3.5 py-2.5 flex items-center gap-3 text-left hover:bg-black/[0.03] transition-colors"
                           >
-                            <div className="w-8 h-8 rounded-md overflow-hidden border border-[var(--ps-border)] bg-black/5 dark:bg-white/10 shrink-0 flex items-center justify-center">
+                            <div className="w-8 h-8 rounded-xl overflow-hidden liquid-glass-subtle shrink-0 flex items-center justify-center">
                               {result.art ? (
                                 <img
                                   src={result.art}
@@ -5349,7 +5518,7 @@ export default function PopStudio() {
                                 {result.year ? ` · ${result.year}` : ""}
                               </p>
                             </div>
-                            <span className="text-[11px] font-semibold text-[var(--ps-accent)] shrink-0">
+                            <span className="text-[11px] font-semibold text-[var(--ps-ink)] shrink-0">
                               + Add to Crate
                             </span>
                           </button>
@@ -5362,14 +5531,14 @@ export default function PopStudio() {
               {(crateNote || notice) && (
                 <div className="mb-4 space-y-2">
                   {crateNote && (
-                    <div className="rounded-xl liquid-glass-subtle px-3.5 py-2.5 text-xs text-[var(--ps-muted)]">
+                    <div className="rounded-2xl liquid-glass-surface px-4 py-2.5 text-xs text-[var(--ps-muted)]">
                       {crateNote}
                     </div>
                   )}
                   {notice && (
                     <div
                       role="status"
-                      className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-[var(--ps-ink)]"
+                      className="rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 text-xs text-[var(--ps-ink)]"
                     >
                       {notice}
                     </div>
@@ -5377,7 +5546,7 @@ export default function PopStudio() {
                 </div>
               )}
 
-              <div className="liquid-glass-surface rounded-2xl overflow-hidden">
+              <div className="liquid-glass-surface rounded-[28px] overflow-hidden">
                 <Reorder.Group
                   axis="y"
                   values={tracks}
@@ -5401,7 +5570,7 @@ export default function PopStudio() {
                           scale: 1.01,
                           boxShadow: "0 12px 28px rgba(0, 0, 0, 0.14)",
                         }}
-                        className="group flex items-center gap-3 px-3.5 sm:px-4 py-2.5 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-grab active:cursor-grabbing select-none transition-colors"
+                        className="group flex items-center gap-3 px-4 sm:px-5 py-3 hover:bg-black/[0.025] cursor-grab active:cursor-grabbing select-none transition-colors"
                       >
                         <GripVertical
                           className="w-4 h-4 text-[var(--ps-muted)]/60 shrink-0"
@@ -5412,7 +5581,7 @@ export default function PopStudio() {
                           {idx + 1}
                         </span>
 
-                        <div className="w-10 h-10 rounded-lg overflow-hidden border border-[var(--ps-border)] bg-black/5 dark:bg-white/10 shrink-0 flex items-center justify-center">
+                        <div className="w-10 h-10 rounded-xl overflow-hidden liquid-glass-subtle shrink-0 flex items-center justify-center">
                           {track.art && !failedArtIds[track.id] ? (
                             <img
                               src={track.art}
@@ -5460,7 +5629,7 @@ export default function PopStudio() {
                             disabled={idx === 0}
                             onClick={() => handleMoveStagedTrack(idx, -1)}
                             aria-label={`Move ${track.title} up`}
-                            className="p-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[var(--ps-ink)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
+                            className="p-1.5 rounded-full text-[var(--ps-muted)] hover:text-[var(--ps-ink)] hover:bg-black/5 disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
                           >
                             <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
@@ -5470,7 +5639,7 @@ export default function PopStudio() {
                             disabled={idx === tracks.length - 1}
                             onClick={() => handleMoveStagedTrack(idx, 1)}
                             aria-label={`Move ${track.title} down`}
-                            className="p-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[var(--ps-ink)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
+                            className="p-1.5 rounded-full text-[var(--ps-muted)] hover:text-[var(--ps-ink)] hover:bg-black/5 disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
                           >
                             <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
@@ -5480,7 +5649,7 @@ export default function PopStudio() {
                               type="button"
                               onClick={() => handleRemoveStagedTrack(idx)}
                               aria-label={`Remove ${track.title}`}
-                              className="p-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[#FA2D48] hover:bg-[#FA2D48]/10 transition-colors"
+                              className="p-1.5 rounded-full text-[var(--ps-muted)] hover:text-[#FA2D48] hover:bg-[#FA2D48]/10 transition-colors"
                             >
                               <X className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
@@ -5501,10 +5670,10 @@ export default function PopStudio() {
               transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch"
             >
-              {/* Left Stage: Now Playing Apple Music Player */}
+              {/* Left Stage: Now Playing Hardware Deck */}
               <section
                 aria-label="Now playing"
-                className="lg:col-span-7 liquid-glass-surface rounded-2xl p-5 sm:p-8 flex flex-col items-center justify-between text-center overflow-hidden"
+                className="lg:col-span-7 liquid-glass-surface rounded-[28px] p-5 sm:p-8 flex flex-col items-center justify-between text-center overflow-hidden"
               >
                 {/* Deck Switcher & Interactive Deck Visual */}
                 <div className="w-full flex flex-col items-center">
@@ -5587,14 +5756,12 @@ export default function PopStudio() {
                           : "inline-flex items-center gap-1.5 font-medium text-[var(--ps-muted)]"
                       }
                     >
-                      <span
-                        aria-hidden="true"
-                        className={
-                          activeHostSlot === "A"
-                            ? "w-1.5 h-1.5 rounded-full bg-amber-500"
-                            : "w-1.5 h-1.5 rounded-full bg-current opacity-25"
-                        }
-                      />
+                      {activeHostSlot === "A" && (
+                        <span
+                          aria-hidden="true"
+                          className="w-1.5 h-1.5 rounded-full bg-amber-500"
+                        />
+                      )}
                       <span>{hostA.name}</span>
                       {activeHostSlot === "A" && (
                         <VoiceBars
@@ -5612,14 +5779,12 @@ export default function PopStudio() {
                             : "inline-flex items-center gap-1.5 font-medium text-[var(--ps-muted)]"
                         }
                       >
-                        <span
-                          aria-hidden="true"
-                          className={
-                            activeHostSlot === "B"
-                              ? "w-1.5 h-1.5 rounded-full bg-teal-500"
-                              : "w-1.5 h-1.5 rounded-full bg-current opacity-25"
-                          }
-                        />
+                        {activeHostSlot === "B" && (
+                          <span
+                            aria-hidden="true"
+                            className="w-1.5 h-1.5 rounded-full bg-teal-500"
+                          />
+                        )}
                         <span>{hostB.name}</span>
                         {activeHostSlot === "B" && (
                           <VoiceBars
@@ -5631,10 +5796,10 @@ export default function PopStudio() {
                     )}
                   </div>
 
-                  {/* Apple Music Scrubber */}
+                  {/* Scrubber */}
                   <div className="mt-4 w-full">
                     <div className="group relative h-5 flex items-center">
-                      <div className="w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-black/[0.08] dark:bg-white/[0.14] overflow-hidden">
+                      <div className="w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-[var(--ps-border)] overflow-hidden">
                         <div
                           className={
                             activeHostSlot === "A"
@@ -5682,8 +5847,8 @@ export default function PopStudio() {
                       }}
                       className={
                         fadeEnabled
-                          ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--ps-accent)]/12 text-xs font-semibold text-[var(--ps-accent)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
-                          : "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--ps-accent)] text-[var(--ps-accent-ink)] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                       }
                     >
                       <AudioLines className="w-3.5 h-3.5" aria-hidden="true" />
@@ -5698,7 +5863,7 @@ export default function PopStudio() {
                         onClick={handlePreviousTrack}
                         aria-label="Previous track (Left Arrow or K)"
                         title="Previous track (← / K)"
-                        className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--ps-ink)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] disabled:opacity-35 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                        className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--ps-ink)] hover:bg-black/[0.06] disabled:opacity-35 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                       >
                         <SkipBack className="w-5 h-5 fill-current" aria-hidden="true" />
                       </motion.button>
@@ -5733,7 +5898,7 @@ export default function PopStudio() {
                         onClick={handleSkip}
                         aria-label="Skip forward (Right Arrow or J)"
                         title="Skip forward (→ / J)"
-                        className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--ps-ink)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] disabled:opacity-35 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                        className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--ps-ink)] hover:bg-black/[0.06] disabled:opacity-35 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                       >
                         <SkipForward className="w-5 h-5 fill-current" aria-hidden="true" />
                       </motion.button>
@@ -5755,8 +5920,8 @@ export default function PopStudio() {
                       }}
                       className={
                         sfxEnabled
-                          ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--ps-accent)]/12 text-xs font-semibold text-[var(--ps-accent)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
-                          : "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--ps-accent)] text-[var(--ps-accent-ink)] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                       }
                     >
                       {sfxEnabled ? (
@@ -5794,7 +5959,7 @@ export default function PopStudio() {
                         <button
                           type="button"
                           onClick={() => void handleLaunchRadioFromCrate()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold transition-colors"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold transition-colors"
                         >
                           <RotateCcw className="w-3 h-3" aria-hidden="true" />
                           <span>Replay</span>
@@ -5806,7 +5971,7 @@ export default function PopStudio() {
                             snapshotActiveRecordedSegment(false);
                             setIsExportModalOpen(true);
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] transition-colors"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] transition-colors"
                         >
                           <Download className="w-3 h-3" aria-hidden="true" />
                           <span>Export Mix</span>
@@ -5836,15 +6001,15 @@ export default function PopStudio() {
                 </div>
               </section>
 
-              {/* Right Column: Unified Apple Music Sidebar (Liner Notes + Up Next) */}
+              {/* Right Column: Clean White Sheet Sidebar (Liner Notes + Up Next) */}
               <aside
                 aria-label="Liner notes and upcoming queue"
-                className="lg:col-span-5 liquid-glass-surface rounded-2xl flex flex-col overflow-hidden"
+                className="lg:col-span-5 liquid-glass-surface rounded-[28px] flex flex-col overflow-hidden"
               >
                 {/* Liner Notes & Host Transcript */}
                 <section
                   aria-label="Host transcript"
-                  className="p-5 flex flex-col flex-1 min-h-[240px]"
+                  className="p-5 sm:p-6 flex flex-col flex-1 min-h-[240px]"
                 >
                   <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--ps-border)]">
                     <div className="min-w-0">
@@ -5867,7 +6032,7 @@ export default function PopStudio() {
                         vinylSfx.playSoftSwitch();
                         setIsHostModalOpen(true);
                       }}
-                      className="px-2.5 py-1 rounded-lg liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                      className="px-3 py-1 rounded-full liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                     >
                       Hosts
                     </button>
@@ -5875,7 +6040,7 @@ export default function PopStudio() {
 
                   <div className="mt-3.5 max-h-[250px] overflow-y-auto studio-scroll space-y-3 pr-1">
                     {ttsNotice && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs rounded-xl liquid-glass-subtle px-3 py-2 text-[var(--ps-muted)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs rounded-2xl liquid-glass-subtle px-3 py-2 text-[var(--ps-muted)]">
                         <span>{ttsNotice}</span>
                         {isDesktopApp && (
                           <button
@@ -5889,7 +6054,7 @@ export default function PopStudio() {
                                 }
                               ).popStudioDesktop?.openConfigFolder?.();
                             }}
-                            className="px-2 py-1 rounded-lg liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                            className="px-2.5 py-1 rounded-full liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                           >
                             Open .env folder
                           </button>
@@ -5991,7 +6156,7 @@ export default function PopStudio() {
                 {/* Hairline-Separated Up Next Queue */}
                 <section
                   aria-label="Up next"
-                  className="border-t border-[var(--ps-border)] p-5 bg-black/[0.015] dark:bg-white/[0.02]"
+                  className="border-t border-[var(--ps-border)] p-5 sm:p-6 liquid-glass-subtle"
                 >
                   <div className="flex items-center justify-between gap-3 pb-2.5">
                     <div className="flex items-center gap-2 min-w-0">
@@ -6012,8 +6177,8 @@ export default function PopStudio() {
                       }}
                       className={
                         isRequestOpen
-                          ? "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--ps-accent)]/12 text-[11px] font-semibold text-[var(--ps-accent)] whitespace-nowrap shrink-0 transition-colors"
-                          : "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                          ? "inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--ps-accent)] text-[var(--ps-accent-ink)] text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors"
+                          : "inline-flex items-center gap-1 px-3 py-1 rounded-full liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                       }
                     >
                       {isRequestOpen ? (
@@ -6026,7 +6191,7 @@ export default function PopStudio() {
                   </div>
 
                   {isRequestOpen && (
-                    <div className="mb-3 p-3 rounded-xl liquid-glass-subtle border border-[var(--ps-border)] space-y-2">
+                    <div className="mb-3 p-3 rounded-2xl liquid-glass-surface space-y-2">
                       <div className="relative">
                         <Search
                           className="w-3.5 h-3.5 text-[var(--ps-muted)]/70 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
@@ -6038,7 +6203,7 @@ export default function PopStudio() {
                           onChange={(e) => setRequestQuery(e.target.value)}
                           placeholder="Search song to request next…"
                           aria-label="Search song to request next"
-                          className="w-full rounded-lg bg-black/[0.04] dark:bg-white/[0.06] border border-[var(--ps-border)] pl-8 pr-3 py-1.5 text-xs text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          className="w-full rounded-xl liquid-glass-subtle pl-8 pr-3 py-1.5 text-xs text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                         />
                       </div>
 
@@ -6049,12 +6214,12 @@ export default function PopStudio() {
                         maxLength={120}
                         placeholder="Optional dedication (e.g. For Alex on the night shift)"
                         aria-label="Optional listener dedication for the hosts"
-                        className="w-full rounded-lg bg-black/[0.04] dark:bg-white/[0.06] border border-[var(--ps-border)] px-3 py-1.5 text-xs text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                        className="w-full rounded-xl liquid-glass-subtle px-3 py-1.5 text-xs text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                       />
 
                       {(isSearchingRequests || requestResults.length > 0) &&
                         requestQuery.trim().length >= 2 && (
-                          <div className="rounded-lg overflow-hidden border border-[var(--ps-border)] divide-y divide-[var(--ps-border)] max-h-40 overflow-y-auto studio-scroll">
+                          <div className="rounded-xl overflow-hidden border border-[var(--ps-border)] divide-y divide-[var(--ps-border)] max-h-40 overflow-y-auto studio-scroll">
                             {isSearchingRequests && requestResults.length === 0 ? (
                               <p className="px-3 py-2 text-[11px] text-[var(--ps-muted)]">
                                 Searching songs…
@@ -6065,7 +6230,7 @@ export default function PopStudio() {
                                   key={result.id}
                                   type="button"
                                   onClick={() => handleQueueRequestTrack(result)}
-                                  className="w-full px-2.5 py-1.5 flex items-center gap-2.5 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
+                                  className="w-full px-2.5 py-2 flex items-center gap-2.5 text-left hover:bg-black/[0.03] transition-colors"
                                 >
                                   <div className="min-w-0 flex-1">
                                     <p className="text-xs font-medium text-[var(--ps-ink)] truncate">
@@ -6075,7 +6240,7 @@ export default function PopStudio() {
                                       {result.artist}
                                     </p>
                                   </div>
-                                  <span className="text-[11px] font-semibold text-[var(--ps-accent)] shrink-0">
+                                  <span className="text-[11px] font-semibold text-[var(--ps-ink)] shrink-0">
                                     Queue Next
                                   </span>
                                 </button>
@@ -6115,9 +6280,9 @@ export default function PopStudio() {
                               type="button"
                               disabled={!playable}
                               onClick={() => handleJumpToTrack(idx)}
-                              className="group w-full py-2 px-1.5 -mx-1.5 rounded-lg flex items-center gap-3 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-45 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                              className="group w-full py-2.5 px-1.5 -mx-1.5 rounded-xl flex items-center gap-3 text-left hover:bg-black/[0.03] disabled:opacity-45 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                             >
-                              <div className="w-9 h-9 rounded-md overflow-hidden border border-[var(--ps-border)] bg-black/5 dark:bg-white/10 shrink-0 flex items-center justify-center">
+                              <div className="w-10 h-10 rounded-xl overflow-hidden liquid-glass-control shrink-0 flex items-center justify-center">
                                 {track.art && !failedArtIds[track.id] ? (
                                   <img
                                     src={track.art}
@@ -6194,7 +6359,7 @@ export default function PopStudio() {
               <div
                 role="radiogroup"
                 aria-label="Host banter frequency"
-                className="flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)] overflow-x-auto"
+                className="flex items-center p-0.5 rounded-full obsidian-dock overflow-x-auto"
               >
                 {(
                   [
@@ -6216,8 +6381,8 @@ export default function PopStudio() {
                       }}
                       className={
                         selected
-                          ? "px-2.5 py-1 rounded-md liquid-glass-control text-[var(--ps-ink)] text-xs font-semibold whitespace-nowrap shrink-0"
-                          : "px-2.5 py-1 rounded-md text-[var(--ps-muted)] hover:text-[var(--ps-ink)] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                          ? "px-3 py-1 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm whitespace-nowrap shrink-0"
+                          : "px-3 py-1 rounded-full text-white/75 hover:text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                       }
                     >
                       {option.label}
@@ -6242,8 +6407,8 @@ export default function PopStudio() {
                     onClick={toggleAutoDj}
                     className={
                       autoDjEnabled
-                        ? "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[var(--ps-accent)]/12 text-xs font-semibold text-[var(--ps-accent)] whitespace-nowrap shrink-0 transition-colors"
-                        : "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
+                        ? "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[var(--ps-accent)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                        : "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
                     }
                   >
                     <InfinityIcon
@@ -6269,8 +6434,8 @@ export default function PopStudio() {
                     onClick={toggleLoop}
                     className={
                       loopEnabled
-                        ? "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[var(--ps-accent)]/12 text-xs font-semibold text-[var(--ps-accent)] whitespace-nowrap shrink-0 transition-colors"
-                        : "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
+                        ? "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[var(--ps-accent)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                        : "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
                     }
                   >
                     <Repeat className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -6289,8 +6454,8 @@ export default function PopStudio() {
                     onClick={cycleSleepTimer}
                     className={
                       sleepMinutes > 0
-                        ? "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[var(--ps-accent)]/12 text-xs font-semibold text-[var(--ps-accent)] whitespace-nowrap shrink-0 transition-colors"
-                        : "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
+                        ? "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[var(--ps-accent)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                        : "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
                     }
                   >
                     <Moon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -6314,8 +6479,8 @@ export default function PopStudio() {
                     onClick={toggleMute}
                     className={
                       isMuted
-                        ? "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-red-500/12 text-xs font-semibold text-red-500 whitespace-nowrap shrink-0 transition-colors"
-                        : "inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
+                        ? "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-red-500/15 text-xs font-semibold text-red-500 whitespace-nowrap shrink-0 transition-colors"
+                        : "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
                     }
                   >
                     {isMuted ? (
@@ -6343,8 +6508,8 @@ export default function PopStudio() {
                 }
                 className={
                   studioSettings.youtubeFullSongs
-                    ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                    : "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                    ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                    : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                 }
               >
                 <Youtube
@@ -6375,8 +6540,8 @@ export default function PopStudio() {
                   }}
                   className={
                     isRecordingMix
-                      ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                      : "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                      ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                      : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                   }
                 >
                   <span
@@ -6400,7 +6565,7 @@ export default function PopStudio() {
                     setIsExportModalOpen(true);
                   }}
                   aria-label="Export radio show audio mix"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                 >
                   <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Export Mix</span>

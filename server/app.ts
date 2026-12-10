@@ -7,6 +7,7 @@ import { fetchAllowlistedPreviewAudio } from "./audioProxy.ts";
 import { lookupDiscArtMetadata } from "./discogs.ts";
 import { lookupPlaylist, lookupTrack, searchTracksCatalog } from "./itunes.ts";
 import { generateAutoDjTrackQueries, generateBanterScript } from "./llm.ts";
+import { curateOrbCrate } from "./orbCurate.ts";
 import { synthesizeBanterAudio } from "./tts.ts";
 import { enrichTracksWithYoutube, lookupYoutubeMatch } from "./youtube.ts";
 import { sanitizeHostDuo } from "../src/lib/hosts.ts";
@@ -308,6 +309,109 @@ export async function createPopStudioServer(
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Auto-DJ lookup failed.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post("/api/orb-curate", async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        favoriteSongs?: unknown;
+        mood?: unknown;
+        mixFlavor?: unknown;
+        tempoEnergy?: unknown;
+        artistDiscovery?: unknown;
+        count?: unknown;
+        stationName?: unknown;
+        excludeTitles?: unknown;
+        matchPillars?: unknown;
+      };
+
+      const favoriteSongs = Array.isArray(body?.favoriteSongs)
+        ? body.favoriteSongs
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim().slice(0, 120))
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
+      const mood =
+        typeof body?.mood === "string" ? body.mood.trim().slice(0, 140) : "";
+      const mixFlavor =
+        typeof body?.mixFlavor === "string"
+          ? body.mixFlavor.trim().slice(0, 120)
+          : undefined;
+      const tempoEnergy =
+        body?.tempoEnergy === "slow" ||
+        body?.tempoEnergy === "mid" ||
+        body?.tempoEnergy === "upbeat" ||
+        body?.tempoEnergy === "high" ||
+        body?.tempoEnergy === "match"
+          ? body.tempoEnergy
+          : undefined;
+      const artistDiscovery =
+        body?.artistDiscovery === "close" ||
+        body?.artistDiscovery === "balanced" ||
+        body?.artistDiscovery === "discover"
+          ? body.artistDiscovery
+          : undefined;
+      const count =
+        typeof body?.count === "number" && Number.isFinite(body.count)
+          ? Math.max(3, Math.min(25, Math.floor(body.count)))
+          : 8;
+      const stationName =
+        typeof body?.stationName === "string"
+          ? body.stationName.trim().slice(0, 80)
+          : undefined;
+      const excludeTitles = Array.isArray(body?.excludeTitles)
+        ? body.excludeTitles
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim().slice(0, 140))
+            .filter(Boolean)
+            .slice(0, 40)
+        : [];
+      const matchPillars = Array.isArray(body?.matchPillars)
+        ? body.matchPillars.filter(
+            (p): p is "age" | "artist" | "genre" | "sound" | "tempo" =>
+              p === "age" ||
+              p === "artist" ||
+              p === "genre" ||
+              p === "sound" ||
+              p === "tempo",
+          )
+        : undefined;
+
+      const remoteOrigin = getSafeRemoteApiBase();
+      if (remoteOrigin && !process.env.GEMINI_API_KEY) {
+        const proxied = await proxyJsonPost(remoteOrigin, "/api/orb-curate", {
+          favoriteSongs,
+          mood,
+          mixFlavor,
+          tempoEnergy,
+          artistDiscovery,
+          count,
+          stationName,
+          excludeTitles,
+          matchPillars,
+        });
+        res.status(proxied.status).json(proxied.data);
+        return;
+      }
+
+      const result = await curateOrbCrate({
+        favoriteSongs,
+        mood,
+        mixFlavor,
+        tempoEnergy,
+        artistDiscovery,
+        count,
+        stationName,
+        excludeTitles,
+        matchPillars,
+      });
+      res.json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Orb curation failed.";
       res.status(500).json({ error: message });
     }
   });

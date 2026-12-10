@@ -298,6 +298,53 @@ class VinylSfxEngine {
     osc.start(now);
     osc.stop(now + 0.05);
   }
+
+  // Rising musical chime as the listener advances through quiz rounds
+  public playQuizTap(stepIndex = 0) {
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0]; // C5 D5 E5 G5 A5
+    const freq = scale[Math.abs(stepIndex) % scale.length];
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.015, now + 0.09);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.06, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  // Warm resolving shimmer when the curated playlist is revealed
+  public playQuizReveal() {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const chord = [523.25, 659.25, 783.99, 987.77]; // C5 E5 G5 B5
+    chord.forEach((freq, i) => {
+      const start = now + i * 0.055;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.055, start + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.45);
+    });
+  }
 }
 
 export const vinylSfx = new VinylSfxEngine();

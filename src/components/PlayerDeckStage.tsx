@@ -284,7 +284,7 @@ export default function PlayerDeckStage({
         <div
           role="radiogroup"
           aria-label="Player deck look"
-          className="inline-flex items-center p-0.5 rounded-xl bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)] overflow-x-auto"
+          className="inline-flex items-center p-1 rounded-full obsidian-dock overflow-x-auto max-w-full"
         >
           {DECK_OPTIONS.map(({ id, label, Icon }) => {
             const active = deckMode === id;
@@ -297,8 +297,8 @@ export default function PlayerDeckStage({
                 onClick={() => onChangeDeckMode(id)}
                 className={
                   active
-                    ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
-                    : "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white text-[#111318] shadow-sm text-xs font-semibold whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                    : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
                 }
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden={true} />

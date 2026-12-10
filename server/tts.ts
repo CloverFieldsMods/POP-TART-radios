@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import { EdgeTTS } from "node-edge-tts";
 import { getVoiceOption, sanitizeHostDuo } from "../src/lib/hosts.ts";
@@ -286,39 +287,178 @@ function formatEdgePitch(pitch = 1.0, extraHz = 0): string {
   return `${deltaHz > 0 ? "+" : ""}${deltaHz}Hz`;
 }
 
-async function runEdgeTtsStream(
-  text: string,
-  voice: string,
-  lang: string,
-  rate: string,
-  pitch: string,
-): Promise<Buffer> {
-  const tts = new EdgeTTS({
-    voice,
-    lang,
-    outputFormat: "audio-24khz-48kbitrate-mono-mp3",
-    rate,
-    pitch,
-    timeout: EDGE_TTS_TIMEOUT_MS,
-  });
+const EDGE_TTS_MIN_GAP_MS = 350;
+let edgeTtsQueueTail: Promise<void> = Promise.resolve();
+let lastEdgeTtsCallAt = 0;
 
-  const chunks: Buffer[] = [];
-  for await (const chunk of tts.streamAudio(text)) {
-    if (Buffer.isBuffer(chunk)) {
-      chunks.push(chunk);
+function enqueueEdgeTts<T>(fn: () => Promise<T>): Promise<T> {
+  const run = edgeTtsQueueTail.then(async () => {
+    const waitMs = Math.max(0, EDGE_TTS_MIN_GAP_MS - (Date.now() - lastEdgeTtsCallAt));
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
     }
-  }
-  const combined = Buffer.concat(chunks);
-  if (combined.length < 128) {
-    throw new Error("Neural voice service returned empty audio.");
-  }
-  return combined;
+    try {
+      return await fn();
+    } finally {
+      lastEdgeTtsCallAt = Date.now();
+    }
+  });
+  edgeTtsQueueTail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
-const stickyNeuralVoiceByPreset = new Map<
-  string,
-  { voice: string; lang: string }
->();
+function isRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes("429") || /too many/i.test(msg) || (err as { status?: number })?.status === 429;
+}
+
+function escapeXml(unsafe: string): string {
+  return unsafe.replace(/[<>&"']/g, (c) => {
+    switch (c) {
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case "&":
+        return "&amp;";
+      case '"':
+        return "&quot;";
+      case "'":
+        return "&apos;";
+      default:
+        return c;
+    }
+  });
+}
+
+interface EdgeTurnSpec {
+  text: string;
+  voice: string;
+  lang: string;
+  rate: string;
+  pitch: string;
+}
+
+async function runEdgeTtsSession(items: EdgeTurnSpec[]): Promise<Buffer> {
+  return enqueueEdgeTts(async () => {
+    let ws: Awaited<ReturnType<EdgeTTS["_connectWebSocket"]>> | null = null;
+    const handshakeBackoffs = [900, 1800];
+    let lastHandshakeErr: unknown = null;
+
+    for (let attempt = 0; attempt <= handshakeBackoffs.length; attempt++) {
+      try {
+        const connector = new EdgeTTS({ timeout: EDGE_TTS_TIMEOUT_MS });
+        ws = await connector._connectWebSocket();
+        break;
+      } catch (err) {
+        lastHandshakeErr = err;
+        if (attempt < handshakeBackoffs.length) {
+          const wait = isRateLimitError(err)
+            ? handshakeBackoffs[attempt]
+            : 400;
+          await new Promise((r) => setTimeout(r, wait));
+        }
+      }
+    }
+
+    if (!ws) {
+      throw lastHandshakeErr ?? new Error("Failed to connect to Edge TTS.");
+    }
+
+    const socket = ws;
+    try {
+      socket.send(
+        "Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n" +
+          JSON.stringify({
+            context: {
+              synthesis: {
+                audio: {
+                  metadataoptions: {
+                    sentenceBoundaryEnabled: "false",
+                    wordBoundaryEnabled: "false",
+                  },
+                  outputFormat: "audio-24khz-48kbitrate-mono-mp3",
+                },
+              },
+            },
+          }),
+      );
+
+      const mp3Parts: Buffer[] = [];
+      for (const item of items) {
+        const chunks: Buffer[] = [];
+        const reqId = randomBytes(16).toString("hex");
+        const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${item.lang}"><voice name="${item.voice}"><prosody rate="${item.rate}" pitch="${item.pitch}" volume="default">${escapeXml(item.text)}</prosody></voice></speak>`;
+
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            cleanup();
+            reject(new Error("Timed out waiting for Edge TTS turn."));
+          }, EDGE_TTS_TIMEOUT_MS);
+
+          const onMsg = (data: Buffer, isBinary: boolean) => {
+            if (isBinary) {
+              if (data.length < 2) {
+                cleanup();
+                reject(new Error("Invalid Edge TTS frame."));
+                return;
+              }
+              const offset = data.readUInt16BE(0) + 2;
+              if (offset <= data.length) {
+                const payload = data.subarray(offset);
+                if (payload.length > 0) chunks.push(payload);
+              }
+            } else if (data.toString().includes("Path:turn.end")) {
+              cleanup();
+              resolve();
+            }
+          };
+
+          const onErr = (err: Error) => {
+            cleanup();
+            reject(err);
+          };
+
+          const onClose = (code: number) => {
+            cleanup();
+            reject(new Error(`Edge TTS WebSocket closed (${code}).`));
+          };
+
+          const cleanup = () => {
+            clearTimeout(timer);
+            socket.off("message", onMsg);
+            socket.off("error", onErr);
+            socket.off("close", onClose);
+          };
+
+          socket.on("message", onMsg);
+          socket.once("error", onErr);
+          socket.once("close", onClose);
+          socket.send(
+            `X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n${ssml}`,
+          );
+        });
+
+        const turnBuf = Buffer.concat(chunks);
+        if (turnBuf.length < 128) {
+          throw new Error("Neural voice service returned empty turn audio.");
+        }
+        mp3Parts.push(turnBuf);
+      }
+
+      return Buffer.concat(mp3Parts);
+    } finally {
+      try {
+        socket.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  });
+}
 
 async function synthesizeWithEdgeNeuralTts(
   turns: BanterTurn[],
@@ -329,123 +469,151 @@ async function synthesizeWithEdgeNeuralTts(
   const optA = getVoiceOption(hostA.voice);
   const optB = getVoiceOption(hostB.voice);
 
-  const synthTurn = async (
-    text: string,
-    persona: HostPersona,
-    candidates: Array<{ voice: string; lang: string }>,
-    lockedVoice?: { voice: string; lang: string },
-    avoidVoice?: string,
-    extraHz = 0,
-  ): Promise<{ buf: Buffer; usedVoice: { voice: string; lang: string } }> => {
-    const cleanText = shapeConversationalLine(persona.name, text, false);
-    if (!cleanText) {
-      throw new Error("Empty speech turn.");
-    }
+  const primaryA = optA.neuralVoices[0];
+  const primaryB =
+    optB.neuralVoices.find((c) => c.voice !== primaryA.voice) ??
+    optB.neuralVoices[0];
 
-    const rate = formatEdgeRate(persona.speed ?? 1.0);
-    const pitch = formatEdgePitch(persona.pitch ?? 1.0, extraHz);
-
-    // If this host already spoke in this break, NEVER switch to a different voice.
-    // Retry the exact locked voice instead so the host stays consistent line-to-line.
-    if (lockedVoice) {
-      let lastErr: unknown = null;
-      const retryDelays = [350, 800, 1400];
-      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        try {
-          const buf = await runEdgeTtsStream(
-            cleanText,
-            lockedVoice.voice,
-            lockedVoice.lang,
-            rate,
-            pitch,
-          );
-          return { buf, usedVoice: lockedVoice };
-        } catch (err) {
-          lastErr = err;
-          if (attempt < retryDelays.length) {
-            await new Promise((r) => setTimeout(r, retryDelays[attempt]));
-          }
-        }
-      }
-      throw lastErr ?? new Error("Locked neural voice synthesis failed.");
-    }
-
-    const stickyKey = `${persona.voice}::avoid=${avoidVoice ?? ""}`;
-    const sticky = stickyNeuralVoiceByPreset.get(stickyKey);
-
-    const nonAvoided = candidates.filter((c) => c.voice !== avoidVoice);
-    const avoided = candidates.filter((c) => c.voice === avoidVoice);
-    const orderedBase = [...nonAvoided, ...avoided];
-    const ordered =
-      sticky && orderedBase.some((c) => c.voice === sticky.voice)
-        ? [sticky, ...orderedBase.filter((c) => c.voice !== sticky.voice)]
-        : orderedBase;
-
-    let lastErr: unknown = null;
-    for (const candidate of ordered) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const buf = await runEdgeTtsStream(
-            cleanText,
-            candidate.voice,
-            candidate.lang,
-            rate,
-            pitch,
-          );
-          stickyNeuralVoiceByPreset.set(stickyKey, candidate);
-          return { buf, usedVoice: candidate };
-        } catch (err) {
-          lastErr = err;
-          await new Promise((r) => setTimeout(r, attempt === 0 ? 300 : 450));
-        }
-      }
-    }
-    throw lastErr ?? new Error("Neural voice synthesis failed.");
-  };
+  const sameVoiceFallback = primaryA.voice === primaryB.voice;
+  const rateA = formatEdgeRate(hostA.speed ?? 1.0);
+  const pitchA = formatEdgePitch(
+    hostA.pitch ?? 1.0,
+    sameVoiceFallback ? -5 : 0,
+  );
+  const rateB = formatEdgeRate(hostB.speed ?? 1.0);
+  const pitchB = formatEdgePitch(
+    hostB.pitch ?? 1.0,
+    sameVoiceFallback ? 5 : 0,
+  );
 
   if (singleSpeaker) {
-    const mergedText = turns.map((t) => t.text.trim()).filter(Boolean).join(" ");
-    const { buf } = await synthTurn(mergedText, hostA, optA.neuralVoices);
+    const mergedText = turns
+      .map((t) => shapeConversationalLine(hostA.name, t.text, false))
+      .filter(Boolean)
+      .join(" ");
+    if (!mergedText) {
+      throw new Error("Empty speech turn.");
+    }
+    const buf = await runEdgeTtsSession([
+      {
+        text: mergedText,
+        voice: primaryA.voice,
+        lang: primaryA.lang,
+        rate: rateA,
+        pitch: pitchA,
+      },
+    ]);
     return buf.toString("base64");
   }
 
-  const mp3Buffers: Buffer[] = [];
-  let chosenVoiceA: { voice: string; lang: string } | undefined;
-  let chosenVoiceB: { voice: string; lang: string } | undefined;
-
-  for (let i = 0; i < turns.length; i++) {
-    const turn = turns[i];
+  // Every A turn strictly uses primaryA; every B turn strictly uses primaryB.
+  const items: EdgeTurnSpec[] = [];
+  for (const turn of turns) {
     const persona = resolveTurnPersona(turn, hostA, hostB);
     const isB =
       turn.slot === "B" ||
       (turn.slot !== "A" &&
         turn.host.trim().toLowerCase() === hostB.name.toLowerCase());
-    const candidates = isB ? optB.neuralVoices : optA.neuralVoices;
-    const lockedVoice = isB ? chosenVoiceB : chosenVoiceA;
-    const avoidVoice = isB ? chosenVoiceA?.voice : chosenVoiceB?.voice;
+    const cleanText = shapeConversationalLine(persona.name, turn.text, false);
+    if (!cleanText) continue;
+    items.push({
+      text: cleanText,
+      voice: isB ? primaryB.voice : primaryA.voice,
+      lang: isB ? primaryB.lang : primaryA.lang,
+      rate: isB ? rateB : rateA,
+      pitch: isB ? pitchB : pitchA,
+    });
+  }
 
-    // Slight pitch offset only if both slots ended up on the exact same voice
-    const sameGenderFallback =
-      optA.gender === optB.gender && hostA.voice === hostB.voice;
-    const extraHz = sameGenderFallback ? (isB ? 5 : -5) : 0;
+  if (items.length === 0) {
+    throw new Error("Empty speech break.");
+  }
 
-    const { buf, usedVoice } = await synthTurn(
-      turn.text,
-      persona,
-      candidates,
-      lockedVoice,
-      avoidVoice,
-      extraHz,
-    );
-    if (isB && !chosenVoiceB) chosenVoiceB = usedVoice;
-    if (!isB && !chosenVoiceA) chosenVoiceA = usedVoice;
-    mp3Buffers.push(buf);
+  const combined = await runEdgeTtsSession(items);
+  return combined.toString("base64");
+}
 
-    if (i < turns.length - 1) {
-      await new Promise((r) => setTimeout(r, 250));
+function splitSpeechChunks(text: string, maxLen = 175): string[] {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (!normalized) return [];
+  if (normalized.length <= maxLen) return [normalized];
+
+  const chunks: string[] = [];
+  let remaining = normalized;
+  while (remaining.length > maxLen) {
+    let sliceIdx = -1;
+    for (const sep of [". ", "! ", "? ", "; ", ", ", " "]) {
+      const idx = remaining.lastIndexOf(sep, maxLen);
+      if (idx > 40) {
+        sliceIdx = idx + (sep === " " ? 0 : 1);
+        break;
+      }
+    }
+    if (sliceIdx <= 0) {
+      sliceIdx = maxLen;
+    }
+    const piece = remaining.slice(0, sliceIdx).trim();
+    if (piece) chunks.push(piece);
+    remaining = remaining.slice(sliceIdx).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
+async function fetchTranslateTtsChunk(text: string, tl: string): Promise<Buffer> {
+  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${encodeURIComponent(
+    tl,
+  )}&client=tw-ob&q=${encodeURIComponent(text)}`;
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    },
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!res.ok) {
+    throw new Error(`Backup TTS returned ${res.status}`);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length < 128) {
+    throw new Error("Backup TTS returned empty audio.");
+  }
+  return buf;
+}
+
+async function synthesizeWithTranslateTts(
+  turns: BanterTurn[],
+  hostA: HostPersona,
+  hostB: HostPersona,
+  singleSpeaker: boolean,
+): Promise<string> {
+  const mp3Buffers: Buffer[] = [];
+  if (singleSpeaker) {
+    const mergedText = turns
+      .map((t) => shapeConversationalLine(hostA.name, t.text, false))
+      .filter(Boolean)
+      .join(" ");
+    for (const chunk of splitSpeechChunks(mergedText)) {
+      mp3Buffers.push(await fetchTranslateTtsChunk(chunk, "en-US"));
+    }
+  } else {
+    for (const turn of turns) {
+      const persona = resolveTurnPersona(turn, hostA, hostB);
+      const isB =
+        turn.slot === "B" ||
+        (turn.slot !== "A" &&
+          turn.host.trim().toLowerCase() === hostB.name.toLowerCase());
+      const cleanLine = shapeConversationalLine(persona.name, turn.text, false);
+      const tl = isB ? "en-GB" : "en-US";
+      for (const chunk of splitSpeechChunks(cleanLine)) {
+        mp3Buffers.push(await fetchTranslateTtsChunk(chunk, tl));
+      }
     }
   }
 
+  if (mp3Buffers.length === 0) {
+    throw new Error("Backup TTS produced no audio.");
+  }
   return Buffer.concat(mp3Buffers).toString("base64");
 }
 
@@ -485,24 +653,27 @@ export async function synthesizeBanterAudio(
       quotaHit = true;
     }
 
-    // 2. Single-speaker (Solo DJ / Voice Preview) or non-429 fallback uses gemini-3.8-flash-lite-tts
-    if (Date.now() >= liteTtsBlockedUntil) {
-      try {
-        const audio = await synthesizeWithGeminiLite(
-          turns,
-          hostA,
-          hostB,
-          singleSpeaker,
-        );
-        return { audio, mimeType: "audio/wav" };
-      } catch (error) {
-        if (getErrorStatus(error) === 429) {
-          quotaHit = true;
-          liteTtsBlockedUntil = Date.now() + getQuotaCooldownMs(error);
+    // 2. Single-speaker (Solo DJ / Voice Preview) uses gemini-3.8-flash-lite-tts
+    // (Skip line-by-line Lite TTS for Duo breaks so hosts never shift tone turn-to-turn)
+    if (singleSpeaker) {
+      if (Date.now() >= liteTtsBlockedUntil) {
+        try {
+          const audio = await synthesizeWithGeminiLite(
+            turns,
+            hostA,
+            hostB,
+            true,
+          );
+          return { audio, mimeType: "audio/wav" };
+        } catch (error) {
+          if (getErrorStatus(error) === 429) {
+            quotaHit = true;
+            liteTtsBlockedUntil = Date.now() + getQuotaCooldownMs(error);
+          }
         }
+      } else {
+        quotaHit = true;
       }
-    } else {
-      quotaHit = true;
     }
   }
 
@@ -525,11 +696,31 @@ export async function synthesizeBanterAudio(
       };
     } catch {
       // Short cooldown so transient throttling recovers cleanly
-      edgeTtsBlockedUntil = Date.now() + 30_000;
+      edgeTtsBlockedUntil = Date.now() + 10_000;
     }
   }
 
-  // 4. Clean handoff to gender-matched browser/system voices (never rusty single-gender translate_tts)
+  // 4. Server-side backup audio (ensures spoken hosts even without OS English voices)
+  try {
+    const backupAudio = await synthesizeWithTranslateTts(
+      turns,
+      hostA,
+      hostB,
+      singleSpeaker,
+    );
+    return {
+      audio: backupAudio,
+      mimeType: "audio/mpeg",
+      ttsQuotaExceeded: quotaHit,
+      ttsNotice: quotaHit
+        ? "Studio Gemini voice limit reached — playing backup radio voices."
+        : "Neural voice service busy — playing backup broadcast voices.",
+    };
+  } catch {
+    // Fall through to browser/caption fallback if completely offline
+  }
+
+  // 5. Clean handoff to gender-matched browser/system voices or live captions
   return {
     audio: null,
     mimeType: null,

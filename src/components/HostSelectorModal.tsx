@@ -318,7 +318,7 @@ export default function HostSelectorModal({
             }
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl liquid-glass-surface rounded-2xl p-5 sm:p-7 text-[var(--ps-ink)] my-auto max-h-[90vh] overflow-y-auto studio-scroll"
+            className="w-full max-w-2xl liquid-glass-surface rounded-[28px] p-5 sm:p-7 text-[var(--ps-ink)] my-auto max-h-[90vh] overflow-y-auto studio-scroll"
           >
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-[var(--ps-border)]">
               <div>
@@ -341,7 +341,7 @@ export default function HostSelectorModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Close commenter settings"
-                className="p-2 rounded-xl liquid-glass-control text-[var(--ps-muted)] hover:text-[var(--ps-ink)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                className="w-9 h-9 rounded-full liquid-glass-control flex items-center justify-center text-[var(--ps-muted)] hover:text-[var(--ps-ink)] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -362,7 +362,7 @@ export default function HostSelectorModal({
                 <div
                   role="radiogroup"
                   aria-label="Host broadcast format"
-                  className="inline-flex items-center p-1 rounded-xl liquid-glass-subtle"
+                  className="inline-flex items-center p-1 rounded-full obsidian-dock"
                 >
                   <button
                     type="button"
@@ -374,8 +374,8 @@ export default function HostSelectorModal({
                     }}
                     className={
                       draftFormat === "duo"
-                        ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap"
-                        : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap"
+                        ? "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white text-[#111318] shadow-sm text-xs font-semibold whitespace-nowrap"
+                        : "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white whitespace-nowrap"
                     }
                   >
                     <Users className="w-3.5 h-3.5" aria-hidden="true" />
@@ -391,8 +391,8 @@ export default function HostSelectorModal({
                     }}
                     className={
                       draftFormat === "solo"
-                        ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap"
-                        : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap"
+                        ? "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white text-[#111318] shadow-sm text-xs font-semibold whitespace-nowrap"
+                        : "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white whitespace-nowrap"
                     }
                   >
                     <User className="w-3.5 h-3.5" aria-hidden="true" />
@@ -424,7 +424,7 @@ export default function HostSelectorModal({
                         onClick={() => handleSelectPreset(preset.hosts)}
                         className={
                           isSelected
-                            ? "text-left p-3.5 rounded-2xl border border-[var(--ps-accent-border)] bg-[var(--ps-accent)]/12 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                            ? "text-left p-3.5 rounded-2xl bento-lavender ring-2 ring-[var(--ps-accent)] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                             : "text-left p-3.5 rounded-2xl liquid-glass-subtle hover:border-[var(--ps-ink)]/20 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                         }
                       >
@@ -439,7 +439,7 @@ export default function HostSelectorModal({
                             />
                           )}
                         </div>
-                        <p className="text-xs text-[var(--ps-muted)] mt-0.5">
+                        <p className={isSelected ? "text-xs text-[var(--ps-ink)]/75 mt-0.5" : "text-xs text-[var(--ps-muted)] mt-0.5"}>
                           {preset.tagline}
                         </p>
                       </button>
@@ -497,7 +497,7 @@ export default function HostSelectorModal({
                         <button
                           type="button"
                           onClick={() => void handlePreviewVoice(slot)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg liquid-glass-control text-[11px] font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full liquid-glass-control text-[11px] font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                         >
                           {isPlayingPreview ? (
                             <>
@@ -534,7 +534,7 @@ export default function HostSelectorModal({
                             updateHostField(slot, "name", e.target.value)
                           }
                           placeholder={isFirst ? "Alex" : "Sam"}
-                          className="w-full rounded-xl liquid-glass-control px-3 py-2 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          className="w-full rounded-2xl liquid-glass-control px-3 py-2 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                         />
                       </div>
 
@@ -551,13 +551,13 @@ export default function HostSelectorModal({
                           onChange={(e) =>
                             updateHostField(slot, "voice", e.target.value)
                           }
-                          className="w-full rounded-xl liquid-glass-control px-3 py-2 text-sm text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          className="w-full rounded-2xl liquid-glass-control px-3 py-2 text-sm text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                         >
                           {HOST_VOICE_OPTIONS.map((opt) => (
                             <option
                               key={opt.value}
                               value={opt.value}
-                              className="bg-white text-[#1D1D1F] dark:bg-[#1C1C1E] dark:text-white"
+                              className="bg-white text-[#111318] dark:bg-[#1C1C1E] dark:text-white"
                             >
                               {opt.label}
                             </option>
@@ -639,7 +639,7 @@ export default function HostSelectorModal({
                             updateHostField(slot, "persona", e.target.value)
                           }
                           placeholder="Describe how this host talks, reacts, and what music details they notice..."
-                          className="w-full rounded-xl liquid-glass-control px-3 py-2 text-xs leading-relaxed text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 resize-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          className="w-full rounded-2xl liquid-glass-control px-3 py-2 text-xs leading-relaxed text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 resize-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                         />
                       </div>
                     </div>
@@ -647,11 +647,11 @@ export default function HostSelectorModal({
                 })}
               </div>
 
-              <div className="pt-3 border-t border-white/25 flex flex-wrap items-center justify-between gap-3">
+              <div className="pt-4 border-t border-[var(--ps-border)] flex flex-wrap items-center justify-between gap-3">
                 <button
                   type="button"
                   onClick={handleResetDefault}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Reset to Alex &amp; Sam</span>
@@ -661,13 +661,13 @@ export default function HostSelectorModal({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="px-4 py-2 rounded-xl liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    className="px-4 py-2 rounded-full liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs sm:text-sm font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs sm:text-sm font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
                     <Check className="w-4 h-4" aria-hidden="true" />
                     <span>Apply hosts</span>
