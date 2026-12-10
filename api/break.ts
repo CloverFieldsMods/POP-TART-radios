@@ -2,7 +2,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { generateBanterScript } from "../server/llm.ts";
 import { synthesizeBanterAudio } from "../server/tts.ts";
 import { sanitizeHostDuo } from "../src/lib/hosts.ts";
-import type { BreakKind, BreakResponse, HostDuo, Track } from "../src/types.ts";
+import type {
+  BanterLength,
+  BreakKind,
+  BreakResponse,
+  HostDuo,
+  HostFormat,
+  Track,
+} from "../src/types.ts";
 
 type JsonRequest = IncomingMessage & { body?: unknown };
 
@@ -53,12 +60,34 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       showName?: string;
       trackCount?: number;
       hosts?: HostDuo;
+      hostFormat?: HostFormat;
+      banterLength?: BanterLength;
+      customVibe?: string;
+      stationFrequency?: string;
+      stationTagline?: string;
     };
 
     const prev = body?.prev ?? null;
     const next = body?.next ?? null;
     const deepDive = Boolean(body?.deepDive);
     const hosts = sanitizeHostDuo(body?.hosts);
+    const hostFormat: HostFormat = body?.hostFormat === "solo" ? "solo" : "duo";
+    const banterLength: BanterLength =
+      body?.banterLength === "short" || body?.banterLength === "deep"
+        ? body.banterLength
+        : "balanced";
+    const customVibe =
+      typeof body?.customVibe === "string"
+        ? body.customVibe.trim().slice(0, 160)
+        : undefined;
+    const stationFrequency =
+      typeof body?.stationFrequency === "string"
+        ? body.stationFrequency.trim().slice(0, 16)
+        : undefined;
+    const stationTagline =
+      typeof body?.stationTagline === "string"
+        ? body.stationTagline.trim().slice(0, 64)
+        : undefined;
     const kind: BreakKind =
       body?.kind === "intro" || body?.kind === "outro" || body?.kind === "break"
         ? body.kind
@@ -81,7 +110,7 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       return;
     }
 
-    const hostSig = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].persona}`;
+    const hostSig = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].speed ?? 1}:${hosts[0].pitch ?? 1}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].speed ?? 1}:${hosts[1].pitch ?? 1}:${hosts[1].persona}|${hostFormat}|${banterLength}|${customVibe ?? ""}|${stationFrequency ?? ""}|${stationTagline ?? ""}`;
     const cacheKey = `${hostSig}|${kind}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${deepDive ? "deep" : "std"}`;
     const cached = breakCache.get(cacheKey);
     if (cached && cached.audio) {
@@ -94,11 +123,16 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       showName,
       trackCount,
       hosts,
+      hostFormat,
+      banterLength,
+      customVibe,
+      stationFrequency,
+      stationTagline,
     });
 
     try {
       const { audio, mimeType, ttsNotice, ttsQuotaExceeded } =
-        await synthesizeBanterAudio(script.turns, hosts);
+        await synthesizeBanterAudio(script.turns, hosts, hostFormat === "solo");
       const payload: BreakResponse = {
         turns: script.turns,
         audio,

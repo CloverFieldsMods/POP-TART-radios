@@ -1,10 +1,12 @@
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { sanitizeHostDuo } from "../src/lib/hosts.ts";
 import type {
+  BanterLength,
   BanterTurn,
   BreakKind,
   BreakSource,
   HostDuo,
+  HostFormat,
   HostPersona,
   Track,
 } from "../src/types.ts";
@@ -30,63 +32,118 @@ function getAi(): GoogleGenAI {
 
 let googleSearchBlockedUntil = 0;
 
+interface PromptContext {
+  hostFormat: HostFormat;
+  banterLength: BanterLength;
+  stationName: string;
+  stationFrequency?: string;
+  stationTagline?: string;
+  customVibe?: string;
+}
+
+function buildWordBudget(mode: "standard" | "intro" | "outro" | "deep", length: BanterLength, isSolo: boolean): {
+  turnsLabel: string;
+  wordsLabel: string;
+} {
+  if (length === "short") {
+    return {
+      turnsLabel: isSolo ? "2 brisk spoken lines" : "2 alternating turns",
+      wordsLabel: "24 and 38 words (a quick punchy drop-in)",
+    };
+  }
+  if (length === "deep" || mode === "deep") {
+    return {
+      turnsLabel: isSolo ? "3 to 4 rich spoken lines" : "4 to 5 alternating turns",
+      wordsLabel: "68 and 95 words",
+    };
+  }
+  return {
+    turnsLabel: isSolo ? "3 natural spoken lines" : "4 alternating turns",
+    wordsLabel: mode === "intro" ? "48 and 68 words" : "45 and 65 words",
+  };
+}
+
 function buildSystemPrompt(
   mode: "standard" | "intro" | "outro" | "deep",
   hostA: HostPersona,
   hostB: HostPersona,
+  ctx: PromptContext,
 ): string {
-  const roster = `- ${hostA.name}: ${hostA.persona}
-- ${hostB.name}: ${hostB.persona}`;
+  const isSolo = ctx.hostFormat === "solo";
+  const stationLabel = ctx.stationName || "POP Studio";
+  const freqSuffix = ctx.stationFrequency ? ` (${ctx.stationFrequency})` : "";
+  const taglineLine = ctx.stationTagline
+    ? `Station vibe/tagline: ${ctx.stationTagline}.`
+    : "";
+  const customDirection = ctx.customVibe
+    ? `\nListener custom direction: ${ctx.customVibe}`
+    : "";
+
+  const roster = isSolo
+    ? `- ${hostA.name} (Solo DJ): ${hostA.persona}`
+    : `- ${hostA.name}: ${hostA.persona}\n- ${hostB.name}: ${hostB.persona}`;
+
+  const speakerEnum = isSolo
+    ? `"${hostA.name}"`
+    : `"${hostA.name}" | "${hostB.name}"`;
+  const { turnsLabel, wordsLabel } = buildWordBudget(mode, ctx.banterLength, isSolo);
+  const hostModeDesc = isSolo
+    ? `a solo DJ on ${stationLabel}${freqSuffix}`
+    : `two warm, unscripted-sounding radio co-hosts on ${stationLabel}${freqSuffix}`;
 
   if (mode === "intro") {
-    return `You are writing the live opening Show Intro for POP Studio between two warm, unscripted-sounding radio co-hosts:
+    return `You are writing the live opening Show Intro for ${stationLabel}${freqSuffix} featuring ${hostModeDesc}:
 ${roster}
+${taglineLine}${customDirection}
 
 Voice & Style Rules:
-1. Write 4 alternating turns between ${hostA.name} and ${hostB.name}. Stay true to each host's distinct personality and vibe.
-2. Total length MUST be between 48 and 68 words (an inviting ~18-second show curtain-raiser).
-3. Welcome listeners to POP Studio (and mention the show/mix name if provided), hint at the vibe of the crate, and smoothly introduce the opening record.
-4. Sound genuinely human when read aloud: use clean natural contractions ("we're", "it's", "let's", "you're"), conversational reactions, commas, and varied pacing. Never write "Let is" or sound like a stiff announcer.
+1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}. Stay true to the host personality and vibe.
+2. Total length MUST be between ${wordsLabel}.
+3. Welcome listeners to ${stationLabel}${freqSuffix}, hint at the vibe of the show, and smoothly introduce the opening record.
+4. Sound genuinely human when read aloud: use clean natural contractions ("we're", "it's", "let's", "you're"), conversational phrasing, commas, and varied pacing. Never write "Let is" or sound like a stiff announcer.
 5. Write clean spoken dialogue ONLY. Never include stage directions, brackets like [laughs], asterisks, markdown, or emojis.
-6. Output ONLY a JSON array of objects with shape {"host": "${hostA.name}" | "${hostB.name}", "text": "..."}.`;
+6. Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "..."}.`;
   }
 
   if (mode === "outro") {
-    return `You are writing the live closing Show Outro sign-off for POP Studio between two warm, unscripted-sounding radio co-hosts:
+    return `You are writing the live closing Show Outro sign-off for ${stationLabel}${freqSuffix} featuring ${hostModeDesc}:
 ${roster}
+${taglineLine}${customDirection}
 
 Voice & Style Rules:
-1. Write 4 alternating turns between ${hostA.name} and ${hostB.name}. Stay true to each host's distinct personality and vibe.
-2. Total length MUST be between 45 and 65 words (a cozy ~16-second sign-off).
-3. Briefly reflect on the closing track that just finished, nod to the show/mix as a whole, thank listeners for tuning into POP Studio, and give a genuine radio sign-off.
+1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}. Stay true to the host personality and vibe.
+2. Total length MUST be between ${wordsLabel}.
+3. Briefly reflect on the closing track that just finished, nod to ${stationLabel}, thank listeners for tuning in, and give a warm radio sign-off.
 4. Sound genuinely human when read aloud: use clean natural contractions ("that's", "we've", "it's", "see you"), conversational warmth, and zero stiff presenter clichés. Never write "Let is".
 5. Write clean spoken dialogue ONLY. Never include stage directions, brackets like [laughs], asterisks, markdown, or emojis.
-6. Output ONLY a JSON array of objects with shape {"host": "${hostA.name}" | "${hostB.name}", "text": "..."}.`;
+6. Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "..."}.`;
   }
 
   if (mode === "deep") {
-    return `You are writing a "Deep Dive" segment on POP Studio between two warm, natural radio co-hosts:
+    return `You are writing a "Deep Dive" segment on ${stationLabel}${freqSuffix} featuring ${hostModeDesc}:
 ${roster}
+${taglineLine}${customDirection}
 
 Voice & Style Rules:
-1. Write 4 to 5 alternating turns between ${hostA.name} and ${hostB.name}. Stay true to each host's distinct personality and voice.
-2. Total length MUST be between 65 and 85 words so there is room for one rich, specific insight without dragging.
-3. Use real facts from the provided research notes or Google Search results, weaving 1–2 concrete details (studio gear, producer, sample, recording location, chart story, or songwriting quirk) naturally into casual conversation.
+1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}. Stay true to the host voice and personality.
+2. Total length MUST be between ${wordsLabel} so there is room for one rich, specific insight without dragging.
+3. Use real facts from the provided research notes or Google Search results, weaving 1–2 concrete details (studio gear, producer, sample, recording location, chart story, or songwriting quirk) naturally into casual radio talk.
 4. Sound genuinely human when read aloud: use contractions, natural reactions, varied pacing, and zero stiff presenter clichés. Never include stage directions, brackets, asterisks, markdown, or emojis.
-5. Output ONLY a JSON array of objects with shape {"host": "${hostA.name}" | "${hostB.name}", "text": "..."}.`;
+5. Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "..."}.`;
   }
 
-  return `You are writing natural, unscripted-sounding live radio banter between two co-hosts on POP Studio:
+  return `You are writing natural, unscripted-sounding live radio commentary on ${stationLabel}${freqSuffix} featuring ${hostModeDesc}:
 ${roster}
+${taglineLine}${customDirection}
 
 Voice & Style Rules:
-1. Write 4 alternating turns between ${hostA.name} and ${hostB.name}. Stay true to each host's distinct personality and dynamic.
-2. Total length MUST be between 45 and 65 words (snappy ~16-second break).
-3. Sound genuinely human when read aloud: use clean natural contractions ("it's", "you've", "didn't", "let's"), conversational reactions ("Wait, really?", "Oh man,"), commas and natural breath, and varied sentence lengths. Never write "Let is" or sound like a stiff announcer. Avoid clichés like "Coming up next is..." or "Did you know...".
+1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}. Stay true to the host personality and dynamic.
+2. Total length MUST be between ${wordsLabel}.
+3. Sound genuinely human when read aloud: use clean natural contractions ("it's", "you've", "didn't", "let's"), conversational reactions, commas, and varied sentence lengths. Never write "Let is" or sound like a stiff announcer. Avoid clichés like "Coming up next is..." or "Did you know...".
 4. Write clean spoken dialogue ONLY. Never include stage directions, brackets like [laughs], asterisks, markdown, or emojis.
 5. Only state music history facts you are genuinely confident are true. Otherwise talk about the groove, vocals, mood, or era.
 6. If a previous track is provided, briefly react to what just played and smoothly introduce the next track. If there is no previous track, open the show warmly and introduce the opening song.
-7. Output ONLY a JSON array of objects with shape {"host": "${hostA.name}" | "${hostB.name}", "text": "..."}.`;
+7. Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "..."}.`;
 }
 
 function stripCodeFences(raw: string): string {
@@ -122,6 +179,7 @@ function sanitizeTurns(
   rawText: string,
   hostA: HostPersona,
   hostB: HostPersona,
+  hostFormat: HostFormat = "duo",
 ): BanterTurn[] {
   const cleaned = stripCodeFences(rawText);
   const parsed = JSON.parse(cleaned) as unknown;
@@ -142,6 +200,23 @@ function sanitizeTurns(
       "text" in item &&
       typeof item.text === "string"
     ) {
+      const cleanText = item.text
+        .replace(/\[[^\]]*\]/g, "")
+        .replace(/\*[^*]*\*/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (!cleanText) continue;
+
+      if (hostFormat === "solo") {
+        sanitized.push({
+          host: hostA.name,
+          slot: "A",
+          text: cleanText,
+        });
+        continue;
+      }
+
       const rawHost =
         typeof item.host === "string" ? item.host.trim().toLowerCase() : "";
       let slot: "A" | "B";
@@ -153,19 +228,11 @@ function sanitizeTurns(
         slot = sanitized.length % 2 === 0 ? "A" : "B";
       }
 
-      const cleanText = item.text
-        .replace(/\[[^\]]*\]/g, "")
-        .replace(/\*[^*]*\*/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
-
-      if (cleanText.length > 0) {
-        sanitized.push({
-          host: slot === "A" ? hostA.name : hostB.name,
-          slot,
-          text: cleanText,
-        });
-      }
+      sanitized.push({
+        host: slot === "A" ? hostA.name : hostB.name,
+        slot,
+        text: cleanText,
+      });
     }
   }
 
@@ -253,27 +320,72 @@ function buildFallbackBanterTurns(
   next: Track,
   hostA: HostPersona,
   hostB: HostPersona,
+  ctx: PromptContext,
   wikiSummary?: string,
 ): BanterTurn[] {
   const yearNote = next.year ? ` from ${next.year}` : "";
   const albumNote = next.album ? ` off "${next.album}"` : "";
   const genreNote = next.genre ? `${next.genre.toLowerCase()} ` : "";
+  const station = ctx.stationName || "POP Studio";
+  const freqNote = ctx.stationFrequency ? ` on ${ctx.stationFrequency}` : "";
   const firstSentence = wikiSummary
     ?.split(/(?<=[.!?])\s+/)
     .find((s) => s.length > 25 && s.length < 180);
 
-  if (!prev) {
+  if (ctx.hostFormat === "solo") {
+    if (!prev) {
+      return [
+        {
+          host: hostA.name,
+          slot: "A",
+          text: `Welcome to ${station}${freqNote}. I'm ${hostA.name}, and we're kicking off tonight's session with "${next.title}" by ${next.artist}${yearNote}.`,
+        },
+        ...(ctx.banterLength !== "short"
+          ? [
+              {
+                host: hostA.name,
+                slot: "A" as const,
+                text:
+                  firstSentence ||
+                  `That ${genreNote}groove${albumNote} sets the mood right away. Let's turn it up.`,
+              },
+            ]
+          : []),
+      ];
+    }
+
     return [
       {
         host: hostA.name,
         slot: "A",
-        text: `Welcome to POP Studio! I'm ${hostA.name}, and we're dropping the needle first on "${next.title}" by ${next.artist}${yearNote}.`,
+        text: `You just heard "${prev.title}" by ${prev.artist} right here on ${station}.`,
+      },
+      {
+        host: hostA.name,
+        slot: "A",
+        text:
+          firstSentence ||
+          `Up next we're sliding straight into "${next.title}" by ${next.artist}${yearNote}${albumNote}. Stay tuned.`,
+      },
+    ];
+  }
+
+  if (!prev) {
+    const base: BanterTurn[] = [
+      {
+        host: hostA.name,
+        slot: "A",
+        text: `Welcome to ${station}${freqNote}! I'm ${hostA.name}, and we're dropping the needle first on "${next.title}" by ${next.artist}${yearNote}.`,
       },
       {
         host: hostB.name,
         slot: "B",
         text: `And I'm ${hostB.name}. Such a good way to open the crate—that ${genreNote}vibe${albumNote} always sets the tone.`,
       },
+    ];
+    if (ctx.banterLength === "short") return base;
+    return [
+      ...base,
       {
         host: hostA.name,
         slot: "A",
@@ -289,7 +401,7 @@ function buildFallbackBanterTurns(
     ];
   }
 
-  return [
+  const mid: BanterTurn[] = [
     {
       host: hostB.name,
       slot: "B",
@@ -298,8 +410,13 @@ function buildFallbackBanterTurns(
     {
       host: hostA.name,
       slot: "A",
-      text: `Right? And shifting gears into "${next.title}" by ${next.artist}${yearNote} keeps that momentum moving nicely.`,
+      text: `Right? And shifting gears into "${next.title}" by ${next.artist}${yearNote} keeps ${station} moving nicely.`,
     },
+  ];
+  if (ctx.banterLength === "short") return mid;
+
+  return [
+    ...mid,
     {
       host: hostB.name,
       slot: "B",
@@ -319,16 +436,31 @@ function buildFallbackOutroTurns(
   prev: Track | null,
   hostA: HostPersona,
   hostB: HostPersona,
-  showName?: string,
+  ctx: PromptContext,
   trackCount?: number,
 ): BanterTurn[] {
-  const sessionLabel =
-    showName && showName !== "POP Studio" ? `"${showName}"` : "tonight's crate";
+  const station = ctx.stationName || "POP Studio";
+  const freqNote = ctx.stationFrequency ? ` on ${ctx.stationFrequency}` : "";
   const countNote =
     trackCount && trackCount > 1 ? ` across ${trackCount} records` : "";
   const closingLine = prev
-    ? `"${prev.title}" by ${prev.artist} was the perfect closer for ${sessionLabel}.`
-    : `What a way to wrap up ${sessionLabel}.`;
+    ? `"${prev.title}" by ${prev.artist} was the perfect closer for ${station}.`
+    : `What a way to wrap up ${station}.`;
+
+  if (ctx.hostFormat === "solo") {
+    return [
+      {
+        host: hostA.name,
+        slot: "A",
+        text: `${closingLine} That brings us to the end of tonight's runout groove${countNote}.`,
+      },
+      {
+        host: hostA.name,
+        slot: "A",
+        text: `I'm ${hostA.name}—thanks for tuning into ${station}${freqNote}. Catch you next broadcast.`,
+      },
+    ];
+  }
 
   return [
     {
@@ -344,17 +476,21 @@ function buildFallbackOutroTurns(
     {
       host: hostA.name,
       slot: "A",
-      text: `Thanks so much for hanging out with ${hostB.name} and me here on POP Studio.`,
+      text: `Thanks so much for hanging out with ${hostB.name} and me here on ${station}${freqNote}.`,
     },
     {
       host: hostB.name,
       slot: "B",
-      text: `Keep the turntable warm, and we'll catch you on the next broadcast.`,
+      text: `Keep the deck warm, and we'll catch you on the next broadcast.`,
     },
   ];
 }
 
-function createTurnSchema(hostA: HostPersona, hostB: HostPersona) {
+function createTurnSchema(
+  hostA: HostPersona,
+  hostB: HostPersona,
+  hostFormat: HostFormat,
+) {
   return {
     type: Type.ARRAY,
     items: {
@@ -362,7 +498,7 @@ function createTurnSchema(hostA: HostPersona, hostB: HostPersona) {
       properties: {
         host: {
           type: Type.STRING,
-          enum: [hostA.name, hostB.name],
+          enum: hostFormat === "solo" ? [hostA.name] : [hostA.name, hostB.name],
         },
         text: {
           type: Type.STRING,
@@ -378,6 +514,11 @@ export interface BanterScriptOptions {
   showName?: string;
   trackCount?: number;
   hosts?: HostDuo;
+  hostFormat?: HostFormat;
+  banterLength?: BanterLength;
+  customVibe?: string;
+  stationFrequency?: string;
+  stationTagline?: string;
 }
 
 export async function generateBanterScript(
@@ -392,18 +533,38 @@ export async function generateBanterScript(
   kind: BreakKind;
 }> {
   const [hostA, hostB] = sanitizeHostDuo(options.hosts);
+  const hostFormat: HostFormat = options.hostFormat === "solo" ? "solo" : "duo";
+  const banterLength: BanterLength =
+    options.banterLength === "short" || options.banterLength === "deep"
+      ? options.banterLength
+      : "balanced";
+  const effectiveDeepDive =
+    banterLength === "deep" ? true : banterLength === "short" ? false : deepDive;
+
+  const showLabel = options.showName?.trim() || "POP Studio";
+  const promptCtx: PromptContext = {
+    hostFormat,
+    banterLength,
+    stationName: showLabel,
+    stationFrequency: options.stationFrequency?.trim().slice(0, 16),
+    stationTagline: options.stationTagline?.trim().slice(0, 64),
+    customVibe: options.customVibe?.trim().slice(0, 160),
+  };
+
   const resolvedKind: BreakKind =
     options.kind ?? (next === null ? "outro" : prev === null ? "intro" : "break");
-  const showLabel = options.showName?.trim() || "POP Studio";
   const countLabel =
     options.trackCount && options.trackCount > 0
       ? `${options.trackCount}-track crate`
       : "vinyl crate";
 
+  const speakerLabel =
+    hostFormat === "solo" ? hostA.name : `${hostA.name} and ${hostB.name}`;
+
   if (resolvedKind === "outro") {
     const outroPrompt = prev
-      ? `Closing song that just finished: ${formatTrackDescription(prev)}.\nShow / playlist name: ${showLabel} (${countLabel}).\nWrite the POP Studio closing Show Outro with ${hostA.name} and ${hostB.name} thanking listeners and signing off.`
-      : `Show / playlist name: ${showLabel} (${countLabel}).\nWrite the POP Studio closing Show Outro with ${hostA.name} and ${hostB.name} thanking listeners and signing off.`;
+      ? `Closing song that just finished: ${formatTrackDescription(prev)}.\nStation / show name: ${showLabel} (${countLabel}).\nWrite the closing Show Outro with ${speakerLabel} thanking listeners and signing off.`
+      : `Station / show name: ${showLabel} (${countLabel}).\nWrite the closing Show Outro with ${speakerLabel} thanking listeners and signing off.`;
 
     if (!process.env.GEMINI_API_KEY) {
       return {
@@ -411,7 +572,7 @@ export async function generateBanterScript(
           prev,
           hostA,
           hostB,
-          options.showName,
+          promptCtx,
           options.trackCount,
         ),
         deepDive: false,
@@ -426,15 +587,15 @@ export async function generateBanterScript(
           model: "gemini-3.1-flash-lite",
           contents: outroPrompt,
           config: {
-            systemInstruction: buildSystemPrompt("outro", hostA, hostB),
+            systemInstruction: buildSystemPrompt("outro", hostA, hostB, promptCtx),
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             responseMimeType: "application/json",
-            responseSchema: createTurnSchema(hostA, hostB),
+            responseSchema: createTurnSchema(hostA, hostB, hostFormat),
           },
         }),
       );
 
-      const turns = sanitizeTurns(response.text ?? "", hostA, hostB);
+      const turns = sanitizeTurns(response.text ?? "", hostA, hostB, hostFormat);
       return { turns, deepDive: false, sources: [], kind: "outro" };
     } catch {
       return {
@@ -442,7 +603,7 @@ export async function generateBanterScript(
           prev,
           hostA,
           hostB,
-          options.showName,
+          promptCtx,
           options.trackCount,
         ),
         deepDive: false,
@@ -458,35 +619,46 @@ export async function generateBanterScript(
 
   const basePrompt =
     resolvedKind === "intro" || !prev
-      ? `Opening the "${showLabel}" broadcast on POP Studio (${countLabel}).\nFirst track up next: ${formatTrackDescription(next)}.\nWrite a warm, lively opening Show Intro with ${hostA.name} and ${hostB.name} welcoming listeners and introducing this opening song.`
-      : `Just played: ${formatTrackDescription(prev)}.\nUp next: ${formatTrackDescription(next)}.\nWrite the radio break between these two tracks with ${hostA.name} and ${hostB.name}.`;
+      ? `Opening the "${showLabel}" broadcast (${countLabel}).\nFirst track up next: ${formatTrackDescription(next)}.\nWrite a warm, lively opening Show Intro with ${speakerLabel} welcoming listeners and introducing this opening song.`
+      : `Station: "${showLabel}".\nJust played: ${formatTrackDescription(prev)}.\nUp next: ${formatTrackDescription(next)}.\nWrite the radio break between these two tracks with ${speakerLabel}.`;
 
   if (!process.env.GEMINI_API_KEY) {
-    const wiki = deepDive ? await fetchWikipediaTrackResearch(next) : null;
+    const wiki = effectiveDeepDive ? await fetchWikipediaTrackResearch(next) : null;
     return {
-      turns: buildFallbackBanterTurns(prev, next, hostA, hostB, wiki?.summary),
-      deepDive,
+      turns: buildFallbackBanterTurns(
+        prev,
+        next,
+        hostA,
+        hostB,
+        promptCtx,
+        wiki?.summary,
+      ),
+      deepDive: effectiveDeepDive,
       sources: wiki?.sources ?? [],
       kind: resolvedKind,
     };
   }
 
-  if (deepDive) {
+  if (effectiveDeepDive) {
     if (Date.now() > googleSearchBlockedUntil) {
       try {
-        const groundedPrompt = `${basePrompt}\nUse Google Search to uncover one surprising, verified behind-the-scenes recording, production, sampling, or chart fact about "${next.title}" by ${next.artist}, and weave it naturally into ${hostA.name} and ${hostB.name}'s conversation. Output ONLY a JSON array of {"host": "${hostA.name}" | "${hostB.name}", "text": "..."}.`;
+        const speakerEnum =
+          hostFormat === "solo"
+            ? `"${hostA.name}"`
+            : `"${hostA.name}" | "${hostB.name}"`;
+        const groundedPrompt = `${basePrompt}\nUse Google Search to uncover one surprising, verified behind-the-scenes recording, production, sampling, or chart fact about "${next.title}" by ${next.artist}, and weave it naturally into ${speakerLabel}'s commentary. Output ONLY a JSON array of {"host": ${speakerEnum}, "text": "..."}.`;
 
         const groundedRes = await getAi().models.generateContent({
           model: "gemini-3.1-flash-lite",
           contents: groundedPrompt,
           config: {
-            systemInstruction: buildSystemPrompt("deep", hostA, hostB),
+            systemInstruction: buildSystemPrompt("deep", hostA, hostB, promptCtx),
             tools: [{ googleSearch: {} }],
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           },
         });
 
-        const turns = sanitizeTurns(groundedRes.text ?? "", hostA, hostB);
+        const turns = sanitizeTurns(groundedRes.text ?? "", hostA, hostB, hostFormat);
         const rawChunks =
           groundedRes.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
         const sources: BreakSource[] = [];
@@ -519,7 +691,7 @@ export async function generateBanterScript(
 
     const wiki = await fetchWikipediaTrackResearch(next);
     const enrichedPrompt = wiki
-      ? `${basePrompt}\nVerified track research notes:\n${wiki.summary}\nWeave 1–2 concrete details from these notes naturally into ${hostA.name} and ${hostB.name}'s conversation.`
+      ? `${basePrompt}\nVerified track research notes:\n${wiki.summary}\nWeave 1–2 concrete details from these notes naturally into ${speakerLabel}'s commentary.`
       : `${basePrompt}\nGive listeners a richer deep-dive look into the songwriting, instrumentation, or production craft behind "${next.title}" by ${next.artist}.`;
 
     try {
@@ -528,15 +700,15 @@ export async function generateBanterScript(
           model: "gemini-3.1-flash-lite",
           contents: enrichedPrompt,
           config: {
-            systemInstruction: buildSystemPrompt("deep", hostA, hostB),
+            systemInstruction: buildSystemPrompt("deep", hostA, hostB, promptCtx),
             thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             responseMimeType: "application/json",
-            responseSchema: createTurnSchema(hostA, hostB),
+            responseSchema: createTurnSchema(hostA, hostB, hostFormat),
           },
         }),
       );
 
-      const turns = sanitizeTurns(response.text ?? "", hostA, hostB);
+      const turns = sanitizeTurns(response.text ?? "", hostA, hostB, hostFormat);
       return {
         turns,
         deepDive: true,
@@ -545,7 +717,14 @@ export async function generateBanterScript(
       };
     } catch {
       return {
-        turns: buildFallbackBanterTurns(prev, next, hostA, hostB, wiki?.summary),
+        turns: buildFallbackBanterTurns(
+          prev,
+          next,
+          hostA,
+          hostB,
+          promptCtx,
+          wiki?.summary,
+        ),
         deepDive: true,
         sources: wiki?.sources ?? [],
         kind: resolvedKind,
@@ -557,6 +736,7 @@ export async function generateBanterScript(
     resolvedKind === "intro" ? "intro" : "standard",
     hostA,
     hostB,
+    promptCtx,
   );
 
   try {
@@ -568,16 +748,16 @@ export async function generateBanterScript(
           systemInstruction: standardSystemPrompt,
           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           responseMimeType: "application/json",
-          responseSchema: createTurnSchema(hostA, hostB),
+          responseSchema: createTurnSchema(hostA, hostB, hostFormat),
         },
       }),
     );
 
-    const turns = sanitizeTurns(response.text ?? "", hostA, hostB);
+    const turns = sanitizeTurns(response.text ?? "", hostA, hostB, hostFormat);
     return { turns, deepDive: false, sources: [], kind: resolvedKind };
   } catch {
     return {
-      turns: buildFallbackBanterTurns(prev, next, hostA, hostB),
+      turns: buildFallbackBanterTurns(prev, next, hostA, hostB, promptCtx),
       deepDive: false,
       sources: [],
       kind: resolvedKind,

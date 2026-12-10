@@ -28,30 +28,30 @@ export interface AlbumPalette {
 
 export const DEFAULT_AMBIENT_PALETTE: AlbumPalette = {
   isDarkAmbient: false,
-  canvas: "#F5EFFD",
-  cloud1: "rgba(255, 200, 165, 0.72)",
-  cloud2: "rgba(170, 238, 215, 0.72)",
-  cloud3: "rgba(235, 198, 255, 0.70)",
-  ink: "#1E162E",
-  muted: "#52466A",
-  accent: "#FFC59E",
-  accentHover: "#FFB482",
-  accentBorder: "rgba(255, 255, 255, 0.85)",
-  accentInk: "#21162B",
-  accent2: "#E4D7FF",
-  accent2Border: "rgba(255, 255, 255, 0.82)",
-  accent2Ink: "#2A1F4A",
-  border: "rgba(255, 255, 255, 0.76)",
-  glow: "rgba(214, 196, 255, 0.65)",
-  shadow: "rgba(86, 62, 130, 0.16)",
-  eqLow: "#FFC49B",
-  eqMid: "#C4B5FD",
-  eqHigh: "#7CDAC0",
-  eqPeak: "#F9A8D4",
-  progressFrom: "#F9B487",
-  progressVia: "#C4B5FD",
-  progressTo: "#7CDAC0",
-  swatches: ["#FFC59E", "#E4D7FF", "#B5F0DB"],
+  canvas: "#F5F5F7",
+  cloud1: "rgba(250, 45, 72, 0.10)",
+  cloud2: "rgba(120, 165, 255, 0.12)",
+  cloud3: "rgba(190, 180, 225, 0.14)",
+  ink: "#1D1D1F",
+  muted: "#6E6E73",
+  accent: "#FA2D48",
+  accentHover: "#E0203B",
+  accentBorder: "rgba(0, 0, 0, 0.06)",
+  accentInk: "#FFFFFF",
+  accent2: "rgba(118, 118, 128, 0.12)",
+  accent2Border: "rgba(0, 0, 0, 0.07)",
+  accent2Ink: "#1D1D1F",
+  border: "rgba(0, 0, 0, 0.08)",
+  glow: "rgba(250, 45, 72, 0.28)",
+  shadow: "rgba(0, 0, 0, 0.09)",
+  eqLow: "#FA2D48",
+  eqMid: "#FF6482",
+  eqHigh: "#64D2FF",
+  eqPeak: "#FFFFFF",
+  progressFrom: "#FA2D48",
+  progressVia: "#FA2D48",
+  progressTo: "#FF6482",
+  swatches: ["#FA2D48", "#E5E5EA", "#64D2FF"],
 };
 
 interface HSL {
@@ -180,69 +180,69 @@ function buildAmbientPalette(
   const canvas = isDarkAmbient
     ? hslHex(
         pHue,
-        isMonochrome ? 8 : clamp(pSat * 0.78, 22, 68),
-        isMonochrome ? clamp(avgLuma * 0.32, 9, 16) : clamp(avgLuma * 0.34, 11, 21),
+        isMonochrome ? 6 : clamp(pSat * 0.58, 16, 52),
+        isMonochrome ? clamp(avgLuma * 0.28, 7, 13) : clamp(avgLuma * 0.3, 9, 17),
       )
-    : hslHex(pHue, isMonochrome ? 6 : clamp(pSat * 0.45, 16, 48), clamp(avgLuma, 86, 95));
+    : hslHex(pHue, isMonochrome ? 5 : clamp(pSat * 0.28, 8, 28), clamp(avgLuma, 91, 97));
 
   const cloud1 = isDarkAmbient
-    ? hslRgba(pHue, isMonochrome ? 10 : clamp(pSat, 45, 92), clamp(primary.l, 34, 54), 0.68)
-    : hslRgba(pHue, isMonochrome ? 12 : clamp(pSat, 45, 86), clamp(primary.l, 64, 78), 0.62);
+    ? hslRgba(pHue, isMonochrome ? 10 : clamp(pSat, 42, 86), clamp(primary.l, 34, 52), 0.44)
+    : hslRgba(pHue, isMonochrome ? 10 : clamp(pSat, 40, 76), clamp(primary.l, 66, 80), 0.32);
 
   const cloud2 = isDarkAmbient
-    ? hslRgba(sHue, isMonochrome ? 10 : clamp(sSat, 42, 90), clamp(secondary.l, 36, 56), 0.62)
-    : hslRgba(sHue, isMonochrome ? 12 : clamp(sSat, 42, 84), clamp(secondary.l, 64, 79), 0.58);
+    ? hslRgba(sHue, isMonochrome ? 10 : clamp(sSat, 40, 84), clamp(secondary.l, 36, 54), 0.38)
+    : hslRgba(sHue, isMonochrome ? 10 : clamp(sSat, 38, 74), clamp(secondary.l, 66, 81), 0.28);
 
   const cloud3 = isDarkAmbient
-    ? hslRgba(tHue, isMonochrome ? 8 : clamp(tSat, 40, 88), clamp(tertiary.l, 32, 52), 0.58)
-    : hslRgba(tHue, isMonochrome ? 10 : clamp(tSat, 40, 82), clamp(tertiary.l, 66, 81), 0.56);
+    ? hslRgba(tHue, isMonochrome ? 8 : clamp(tSat, 36, 80), clamp(tertiary.l, 32, 50), 0.34)
+    : hslRgba(tHue, isMonochrome ? 8 : clamp(tSat, 36, 72), clamp(tertiary.l, 68, 82), 0.26);
 
-  // Vibrant true-to-cover accent button colors
+  // Clean high-contrast accent button colors
   const accentL = isDarkAmbient
-    ? clamp(primary.l, 46, 66)
-    : clamp(primary.l, 52, 72);
+    ? clamp(primary.l, 48, 62)
+    : clamp(primary.l, 44, 58);
   const accent = isMonochrome
     ? isDarkAmbient
-      ? "#E2E6F0"
-      : "#2B3040"
-    : hslHex(pHue, clamp(pSat, 48, 92), accentL);
+      ? "#F5F5F7"
+      : "#1D1D1F"
+    : hslHex(pHue, clamp(pSat, 52, 88), accentL);
   const accentHover = isMonochrome
     ? isDarkAmbient
-      ? "#F3F5FA"
-      : "#1D2230"
-    : hslHex(pHue, clamp(pSat + 4, 52, 95), clamp(accentL + (isDarkAmbient ? 6 : -6), 24, 78));
+      ? "#FFFFFF"
+      : "#000000"
+    : hslHex(pHue, clamp(pSat + 4, 56, 92), clamp(accentL + (isDarkAmbient ? 6 : -6), 24, 72));
   const accentBorder = isDarkAmbient
-    ? "rgba(255, 255, 255, 0.48)"
-    : "rgba(255, 255, 255, 0.84)";
+    ? "rgba(255, 255, 255, 0.24)"
+    : "rgba(0, 0, 0, 0.08)";
   const accentInk = pickContrastInk(accent);
 
   const accent2L = isDarkAmbient
-    ? clamp(secondary.l, 38, 58)
-    : clamp(secondary.l, 68, 84);
+    ? clamp(secondary.l, 36, 52)
+    : clamp(secondary.l, 78, 90);
   const accent2 = isMonochrome
     ? isDarkAmbient
-      ? "#3B4254"
-      : "#DCE2EC"
-    : hslHex(sHue, clamp(sSat * 0.85, 36, 84), accent2L);
+      ? "#2C2C32"
+      : "#E5E5EA"
+    : hslHex(sHue, clamp(sSat * 0.6, 22, 62), accent2L);
   const accent2Border = isDarkAmbient
-    ? "rgba(255, 255, 255, 0.34)"
-    : "rgba(255, 255, 255, 0.82)";
+    ? "rgba(255, 255, 255, 0.18)"
+    : "rgba(0, 0, 0, 0.08)";
   const accent2Ink = pickContrastInk(accent2);
 
-  const ink = isDarkAmbient ? "#FAF8FF" : "#1D162B";
-  const muted = isDarkAmbient ? "rgba(242, 238, 252, 0.76)" : "#4A3F61";
+  const ink = isDarkAmbient ? "#F5F5F7" : "#1D1D1F";
+  const muted = isDarkAmbient ? "rgba(245, 245, 247, 0.68)" : "#6E6E73";
   const border = isDarkAmbient
-    ? "rgba(255, 255, 255, 0.28)"
-    : "rgba(255, 255, 255, 0.78)";
+    ? "rgba(255, 255, 255, 0.12)"
+    : "rgba(0, 0, 0, 0.08)";
   const glow = hslRgba(
     pHue,
-    isMonochrome ? 12 : clamp(pSat, 48, 94),
-    isDarkAmbient ? clamp(primary.l, 44, 62) : clamp(primary.l, 56, 72),
-    isDarkAmbient ? 0.65 : 0.56,
+    isMonochrome ? 10 : clamp(pSat, 42, 86),
+    isDarkAmbient ? clamp(primary.l, 44, 60) : clamp(primary.l, 54, 70),
+    isDarkAmbient ? 0.45 : 0.34,
   );
   const shadow = isDarkAmbient
-    ? "rgba(5, 4, 14, 0.46)"
-    : hslRgba(pHue, clamp(pSat * 0.45, 16, 44), 24, 0.18);
+    ? "rgba(0, 0, 0, 0.44)"
+    : "rgba(0, 0, 0, 0.1)";
 
   // VFD Equalizer LEDs matching actual cover tones (bright enough to glow cleanly inside smoked bezel)
   const eqLow = isMonochrome

@@ -19,7 +19,9 @@ import {
   Radio,
   RotateCcw,
   Shuffle,
+  SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Upload,
   Users,
   Volume2,
@@ -33,12 +35,21 @@ import {
 } from "../lib/albumPalette";
 import {
   DEFAULT_HOST_DUO,
-  getVoiceOption,
+  computeBrowserSpeechProsody,
+  pickBrowserSpeechDuo,
   sanitizeHostDuo,
 } from "../lib/hosts";
+import {
+  loadStudioSettings,
+  resolveStudioPalette,
+  saveStudioSettings,
+} from "../lib/studioSettings";
 import { vinylSfx } from "../lib/sfx";
+import ExportMixModal, { type FullShowTimelineItem } from "./ExportMixModal";
 import HostSelectorModal from "./HostSelectorModal";
+import PlayerDeckStage, { type DiscArtInfo } from "./PlayerDeckStage";
 import RetroEqualizerCanvas from "./RetroEqualizerCanvas";
+import StudioCustomizerModal from "./StudioCustomizerModal";
 import type {
   BanterMode,
   BanterTurn,
@@ -46,9 +57,13 @@ import type {
   BreakResponse,
   BreakSource,
   HostDuo,
+  HostFormat,
   HostPersona,
   PlaybackPhase,
+  PlayerDeckMode,
   PlaylistResponse,
+  RecordedMixSegment,
+  StudioSettings,
   Track,
 } from "../types";
 
@@ -70,8 +85,6 @@ const SAMPLE_SONGS = [
   "Tame Impala - The Less I Know the Better",
 ].join("\n");
 
-const FADE_IN_SECONDS = 2.5;
-const FADE_OUT_SECONDS = 3.0;
 const SKIP_FADE_MS = 600;
 const COMMENTARY_PAUSE_MS = 2000;
 
@@ -197,71 +210,6 @@ function shouldUseDeepDive(
   return false;
 }
 
-function scoreVoiceNaturalness(voice: SpeechSynthesisVoice): number {
-  const name = voice.name.toLowerCase();
-  let score = 0;
-
-  if (voice.lang.toLowerCase().startsWith("en-us")) score += 8;
-  else if (voice.lang.toLowerCase().startsWith("en-gb")) score += 6;
-  else if (voice.lang.toLowerCase().startsWith("en")) score += 4;
-
-  const naturalBoosts = [
-    "natural",
-    "neural",
-    "online",
-    "enhanced",
-    "premium",
-    "google",
-    "aria",
-    "guy",
-    "jenny",
-    "ava",
-    "andrew",
-    "emma",
-    "brian",
-    "samantha",
-    "daniel",
-    "karen",
-    "moira",
-    "serena",
-    "oliver",
-  ];
-  for (const kw of naturalBoosts) {
-    if (name.includes(kw)) score += 35;
-  }
-
-  const roboticPenalties = [
-    "espeak",
-    "festival",
-    "mbrola",
-    "fred",
-    "albert",
-    "bad news",
-    "bahh",
-    "bells",
-    "boing",
-    "bubbles",
-    "cellos",
-    "deranged",
-    "good news",
-    "hysterical",
-    "junior",
-    "kathy",
-    "organ",
-    "princess",
-    "ralph",
-    "trinoids",
-    "whisper",
-    "zarvox",
-  ];
-  for (const kw of roboticPenalties) {
-    if (name.includes(kw)) score -= 120;
-  }
-
-  if (!voice.localService) score += 12;
-  return score;
-}
-
 const HOSTS_STORAGE_KEY = "pop-studio-hosts-v1";
 
 function loadSavedHosts(): HostDuo {
@@ -275,8 +223,20 @@ function loadSavedHosts(): HostDuo {
   }
 }
 
-function getHostSignature(hosts: HostDuo): string {
-  return `${hosts[0].name}:${hosts[0].voice}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].persona}`;
+function getHostSignature(
+  hosts: HostDuo,
+  settings?: Pick<
+    StudioSettings,
+    | "hostFormat"
+    | "banterLength"
+    | "customVibePrompt"
+    | "stationFrequency"
+    | "stationTagline"
+  >,
+): string {
+  const base = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].persona}`;
+  if (!settings) return base;
+  return `${base}|${settings.hostFormat}|${settings.banterLength}|${settings.customVibePrompt}|${settings.stationFrequency}|${settings.stationTagline}`;
 }
 
 function resolveTurnSlot(turn: BanterTurn, hosts: HostDuo): "A" | "B" {
@@ -286,56 +246,7 @@ function resolveTurnSlot(turn: BanterTurn, hosts: HostDuo): "A" | "B" {
     : "A";
 }
 
-function scoreBrowserVoiceForHost(
-  voice: SpeechSynthesisVoice,
-  host: HostPersona,
-): number {
-  let score = scoreVoiceNaturalness(voice);
-  const name = voice.name.toLowerCase();
-  const option = getVoiceOption(host.voice);
-  for (const kw of option.preferredKeywords) {
-    if (name.includes(kw)) score += 24;
-  }
-  return score;
-}
 
-function pickNaturalSpeechVoices(
-  voices: SpeechSynthesisVoice[],
-  hosts: HostDuo,
-): {
-  voiceA: SpeechSynthesisVoice | null;
-  voiceB: SpeechSynthesisVoice | null;
-  singleVoice: boolean;
-  hasEnglishVoice: boolean;
-} {
-  const english = voices.filter((v) => v.lang.toLowerCase().startsWith("en"));
-  if (english.length === 0) {
-    return {
-      voiceA: null,
-      voiceB: null,
-      singleVoice: true,
-      hasEnglishVoice: false,
-    };
-  }
-
-  const poolA = [...english].sort(
-    (a, b) => scoreBrowserVoiceForHost(b, hosts[0]) - scoreBrowserVoiceForHost(a, hosts[0]),
-  );
-  const voiceA = poolA[0] ?? null;
-
-  const poolB = [...english].sort(
-    (a, b) => scoreBrowserVoiceForHost(b, hosts[1]) - scoreBrowserVoiceForHost(a, hosts[1]),
-  );
-  const voiceB =
-    poolB.find((v) => v.voiceURI !== voiceA?.voiceURI) ?? voiceA;
-
-  return {
-    voiceA,
-    voiceB,
-    singleVoice: !voiceA || voiceA.voiceURI === voiceB?.voiceURI,
-    hasEnglishVoice: true,
-  };
-}
 
 async function getLoadedSpeechVoices(): Promise<SpeechSynthesisVoice[]> {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -404,7 +315,18 @@ export default function PopStudio() {
   const [fadeStage, setFadeStage] = useState<"in" | "out" | null>(null);
   const [turns, setTurns] = useState<BanterTurn[]>([]);
   const [hosts, setHosts] = useState<HostDuo>(loadSavedHosts);
+  const [studioSettings, setStudioSettings] =
+    useState<StudioSettings>(loadStudioSettings);
   const [isHostModalOpen, setIsHostModalOpen] = useState(false);
+  const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [discInfoByTrackId, setDiscInfoByTrackId] = useState<
+    Record<string, DiscArtInfo>
+  >({});
+  const [isRecordingMix, setIsRecordingMix] = useState(true);
+  const [recordedSegments, setRecordedSegments] = useState<
+    RecordedMixSegment[]
+  >([]);
   const [breakKind, setBreakKind] = useState<BreakKind>("break");
   const [showCompleted, setShowCompleted] = useState(false);
   const [isDeepDive, setIsDeepDive] = useState(false);
@@ -452,6 +374,7 @@ export default function PopStudio() {
   const tracksRef = useRef<Track[]>(tracks);
   const turnsRef = useRef<BanterTurn[]>(turns);
   const hostsRef = useRef<HostDuo>(hosts);
+  const studioSettingsRef = useRef<StudioSettings>(studioSettings);
   const originalTracksRef = useRef<Track[]>([]);
   const indexRef = useRef<number>(currentIndex);
   const phaseRef = useRef<PlaybackPhase>(phase);
@@ -460,6 +383,10 @@ export default function PopStudio() {
   const modeRef = useRef<BanterMode>(banterMode);
   const isPlayingRef = useRef<boolean>(isPlaying);
   const fadeEnabledRef = useRef<boolean>(fadeEnabled);
+  const sfxEnabledRef = useRef<boolean>(sfxEnabled);
+  const isRecordingMixRef = useRef<boolean>(isRecordingMix);
+  const recordedSegmentsRef = useRef<RecordedMixSegment[]>(recordedSegments);
+  const activeRecordedIdRef = useRef<string | null>(null);
   const isSkippingFadeRef = useRef<boolean>(false);
   const skipRafRef = useRef<number | null>(null);
   const volumeRafRef = useRef<number | null>(null);
@@ -475,16 +402,21 @@ export default function PopStudio() {
   );
   const objectUrlsRef = useRef<string[]>([]);
 
+  const effectiveShowName = studioSettings.stationName.trim() || showName;
+
   tracksRef.current = tracks;
   turnsRef.current = turns;
   hostsRef.current = hosts;
+  studioSettingsRef.current = studioSettings;
   indexRef.current = currentIndex;
   phaseRef.current = phase;
   breakKindRef.current = breakKind;
-  showNameRef.current = showName;
+  showNameRef.current = effectiveShowName;
   modeRef.current = banterMode;
   isPlayingRef.current = isPlaying;
   fadeEnabledRef.current = fadeEnabled;
+  sfxEnabledRef.current = sfxEnabled;
+  isRecordingMixRef.current = isRecordingMix;
 
   const [hostA, hostB] = hosts;
 
@@ -557,6 +489,79 @@ export default function PopStudio() {
       URL.revokeObjectURL(url);
     }
     objectUrlsRef.current = [];
+  }, []);
+
+  const appendRecordedSegment = useCallback(
+    (
+      seg: Omit<RecordedMixSegment, "id" | "recordedAt">,
+    ): string | null => {
+      if (!isRecordingMixRef.current) return null;
+      const id = `seg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const entry: RecordedMixSegment = {
+        ...seg,
+        id,
+        recordedAt: Date.now(),
+      };
+      const next = [...recordedSegmentsRef.current, entry].slice(-120);
+      recordedSegmentsRef.current = next;
+      setRecordedSegments(next);
+      return id;
+    },
+    [],
+  );
+
+  const snapshotActiveRecordedSegment = useCallback(
+    (includeTonearmLift = false) => {
+      const activeId = activeRecordedIdRef.current;
+      if (!activeId) return;
+      const audio = audioRef.current;
+      const playedSec =
+        audio && Number.isFinite(audio.currentTime) && audio.currentTime > 0.25
+          ? audio.currentTime
+          : undefined;
+      const updated = recordedSegmentsRef.current.map((seg) =>
+        seg.id === activeId
+          ? {
+              ...seg,
+              ...(playedSec ? { playedDurationSec: playedSec } : {}),
+              ...(includeTonearmLift ? { includeTonearmLift: true } : {}),
+            }
+          : seg,
+      );
+      recordedSegmentsRef.current = updated;
+      setRecordedSegments(updated);
+    },
+    [],
+  );
+
+  const finalizeActiveRecordedSegment = useCallback(
+    (includeTonearmLift = false) => {
+      snapshotActiveRecordedSegment(includeTonearmLift);
+      activeRecordedIdRef.current = null;
+    },
+    [snapshotActiveRecordedSegment],
+  );
+
+  const prepareExportSegments = useCallback((): RecordedMixSegment[] => {
+    snapshotActiveRecordedSegment(false);
+    return recordedSegmentsRef.current;
+  }, [snapshotActiveRecordedSegment]);
+
+  const handleToggleRecordingMix = useCallback(() => {
+    setIsRecordingMix((prev) => {
+      const next = !prev;
+      if (!next) {
+        finalizeActiveRecordedSegment(false);
+      }
+      isRecordingMixRef.current = next;
+      return next;
+    });
+  }, [finalizeActiveRecordedSegment]);
+
+  const clearRecordedMix = useCallback(() => {
+    activeRecordedIdRef.current = null;
+    recordedSegmentsRef.current = [];
+    setRecordedSegments([]);
   }, []);
 
   // Pre-warm browser voice list so natural voices are ready if needed
@@ -636,9 +641,11 @@ export default function PopStudio() {
       const audio = audioRef.current;
       if (!audio) return;
 
+      const s = studioSettingsRef.current;
+
       if (phaseRef.current !== "playing-track") {
         if (!isSkippingFadeRef.current) {
-          audio.volume = 1;
+          audio.volume = s.voiceVolume;
         }
         setFadeStage(null);
         return;
@@ -646,26 +653,27 @@ export default function PopStudio() {
 
       if (!isSkippingFadeRef.current) {
         if (!fadeEnabledRef.current) {
-          audio.volume = 1;
+          audio.volume = s.musicVolume;
           setFadeStage(null);
         } else {
           const t = audio.currentTime;
           const d = Number.isFinite(audio.duration) ? audio.duration : 0;
+          const fadeSec = Math.max(1, Math.min(6, s.fadeSeconds));
 
           let fadeIn = 1;
-          if (t < FADE_IN_SECONDS) {
-            fadeIn = easeCosine(t / FADE_IN_SECONDS);
+          if (t < fadeSec) {
+            fadeIn = easeCosine(t / fadeSec);
           }
 
           let fadeOut = 1;
-          if (
-            d > FADE_IN_SECONDS + FADE_OUT_SECONDS &&
-            d - t <= FADE_OUT_SECONDS
-          ) {
-            fadeOut = easeCosine(Math.max(0, d - t) / FADE_OUT_SECONDS);
+          if (d > fadeSec * 2 && d - t <= fadeSec) {
+            fadeOut = easeCosine(Math.max(0, d - t) / fadeSec);
           }
 
-          const targetVolume = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
+          const targetVolume = Math.max(
+            0,
+            Math.min(1, Math.min(fadeIn, fadeOut) * s.musicVolume),
+          );
           audio.volume = targetVolume;
 
           if (fadeOut < 0.98) {
@@ -686,11 +694,11 @@ export default function PopStudio() {
     if (isPlaying && phase === "playing-track") {
       volumeRafRef.current = requestAnimationFrame(tickVolume);
     } else if (phase === "playing-break" && audioRef.current) {
-      audioRef.current.volume = 1;
+      audioRef.current.volume = studioSettingsRef.current.voiceVolume;
       setFadeStage(null);
     } else if (!fadeEnabled) {
       if (audioRef.current) {
-        audioRef.current.volume = 1;
+        audioRef.current.volume = studioSettingsRef.current.musicVolume;
       }
       setFadeStage(null);
     }
@@ -701,7 +709,14 @@ export default function PopStudio() {
         volumeRafRef.current = null;
       }
     };
-  }, [isPlaying, phase, fadeEnabled]);
+  }, [
+    isPlaying,
+    phase,
+    fadeEnabled,
+    studioSettings.fadeSeconds,
+    studioSettings.musicVolume,
+    studioSettings.voiceVolume,
+  ]);
 
   const activeTurnIndex = useMemo(() => {
     if (phase !== "playing-break") return -1;
@@ -759,7 +774,8 @@ export default function PopStudio() {
       const showLabel = showNameRef.current;
       const trackCount = tracksRef.current.length;
       const activeHosts = hostsRef.current;
-      const hostSig = getHostSignature(activeHosts);
+      const activeSettings = studioSettingsRef.current;
+      const hostSig = getHostSignature(activeHosts, activeSettings);
       const cacheKey = `${hostSig}|${kind}:${showLabel}:${prevTrack?.id ?? "start"}->${nextTrack?.id ?? "end"}:${deepDive ? "deep" : "std"}`;
       const existing = breakCacheRef.current.get(cacheKey);
       if (existing) {
@@ -780,6 +796,11 @@ export default function PopStudio() {
               trackCount,
               trackIndex: targetIndex,
               hosts: activeHosts,
+              hostFormat: activeSettings.hostFormat,
+              banterLength: activeSettings.banterLength,
+              customVibe: activeSettings.customVibePrompt,
+              stationFrequency: activeSettings.stationFrequency,
+              stationTagline: activeSettings.stationTagline,
             }),
           });
 
@@ -823,12 +844,246 @@ export default function PopStudio() {
     [],
   );
 
+  const fullShowItems = useMemo<FullShowTimelineItem[]>(() => {
+    const playableIndices: number[] = [];
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i]?.preview) playableIndices.push(i);
+    }
+    if (playableIndices.length === 0) return [];
+
+    const hostTitle =
+      studioSettings.hostFormat === "solo"
+        ? hosts[0].name
+        : `${hosts[0].name} & ${hosts[1].name}`;
+    const hostSig = getHostSignature(hosts, studioSettings);
+    const items: FullShowTimelineItem[] = [];
+
+    for (let k = 0; k < playableIndices.length; k++) {
+      const trackIdx = playableIndices[k];
+      const nextTrack = tracks[trackIdx];
+      const prevTrack = k === 0 ? null : tracks[playableIndices[k - 1]];
+      const isOpening = k === 0;
+
+      if (shouldPlayBanter(trackIdx, banterMode, tracks)) {
+        const desiredKind: BreakKind = isOpening ? "intro" : "break";
+        const deepDive = shouldUseDeepDive(trackIdx, banterMode, tracks);
+        const cacheKey = `${hostSig}|${desiredKind}:${effectiveShowName}:${prevTrack?.id ?? "start"}->${nextTrack.id}:${deepDive ? "deep" : "std"}`;
+        items.push({
+          id: `full-break-${trackIdx}`,
+          kind: "break",
+          label:
+            desiredKind === "intro"
+              ? `Show Intro · ${hostTitle}`
+              : `${hostTitle} · ${nextTrack.title}`,
+          cached: breakCacheRef.current.has(cacheKey),
+        });
+      }
+
+      items.push({
+        id: `full-track-${trackIdx}-${nextTrack.id}`,
+        kind: "track",
+        label: `${nextTrack.artist} - ${nextTrack.title}`,
+      });
+    }
+
+    if (banterMode !== "chill") {
+      const lastTrack = tracks[playableIndices[playableIndices.length - 1]];
+      const outroKey = `${hostSig}|outro:${effectiveShowName}:${lastTrack.id}->end:std`;
+      items.push({
+        id: "full-outro",
+        kind: "break",
+        label: `Show Outro · ${hostTitle}`,
+        cached: breakCacheRef.current.has(outroKey),
+      });
+    }
+
+    return items;
+  }, [tracks, banterMode, hosts, studioSettings, effectiveShowName]);
+
+  const prepareFullShowSegments = useCallback(
+    async (
+      onProgress: (label: string, percent: number) => void,
+    ): Promise<RecordedMixSegment[]> => {
+      const list = tracksRef.current;
+      const playableIndices: number[] = [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i]?.preview) playableIndices.push(i);
+      }
+      if (playableIndices.length === 0) {
+        throw new Error("No playable songs are loaded to export.");
+      }
+
+      const activeSession = sessionIdRef.current;
+      const activeMode = modeRef.current;
+      const activeHosts = hostsRef.current;
+      const activeSettings = studioSettingsRef.current;
+      const useFades = fadeEnabledRef.current;
+      const useSfx = sfxEnabledRef.current;
+      const useIntroSfx = useSfx && activeSettings.sfxIntroEnabled;
+      const useChimeSfx = useSfx && activeSettings.sfxChimeEnabled;
+      const useNeedleSfx = useSfx && activeSettings.sfxNeedleEnabled;
+
+      const isSolo = activeSettings.hostFormat === "solo";
+      const breakSpeed = isSolo
+        ? activeHosts[0].speed ?? 1.0
+        : ((activeHosts[0].speed ?? 1.0) + (activeHosts[1].speed ?? 1.0)) / 2;
+      const appliedBreakSpeed = Math.max(0.85, Math.min(1.2, breakSpeed));
+      const hostTitle = isSolo
+        ? activeHosts[0].name
+        : `${activeHosts[0].name} & ${activeHosts[1].name}`;
+
+      // Pre-count host breaks so we can show smooth generation progress
+      const plannedBreakJobs: number[] = [];
+      for (let k = 0; k < playableIndices.length; k++) {
+        if (shouldPlayBanter(playableIndices[k], activeMode, list)) {
+          plannedBreakJobs.push(k);
+        }
+      }
+      const hasOutroBreak = activeMode !== "chill";
+      const totalBreakCount =
+        plannedBreakJobs.length + (hasOutroBreak ? 1 : 0);
+      let completedBreaks = 0;
+
+      const segments: RecordedMixSegment[] = [];
+      let segSeq = 0;
+      const nextId = (prefix: string) =>
+        `full-${prefix}-${Date.now()}-${segSeq++}`;
+
+      for (let k = 0; k < playableIndices.length; k++) {
+        const trackIdx = playableIndices[k];
+        const nextTrack = list[trackIdx];
+        const prevTrack = k === 0 ? null : list[playableIndices[k - 1]];
+        const isOpening = k === 0;
+        const allowBanter = shouldPlayBanter(trackIdx, activeMode, list);
+
+        if (allowBanter) {
+          if (isOpening && useIntroSfx) {
+            segments.push({
+              id: nextId("sfx-intro"),
+              kind: "sfx-intro",
+              label: "Show Intro Jingle",
+              recordedAt: Date.now(),
+            });
+          } else if (!isOpening && useChimeSfx) {
+            segments.push({
+              id: nextId("sfx-chime"),
+              kind: "sfx-chime",
+              label: "Studio Chime",
+              recordedAt: Date.now(),
+            });
+          }
+
+          const desiredKind: BreakKind = isOpening ? "intro" : "break";
+          const deepDive = shouldUseDeepDive(trackIdx, activeMode, list);
+          completedBreaks += 1;
+          onProgress(
+            `Preparing host banter (${completedBreaks}/${Math.max(1, totalBreakCount)}): ${nextTrack.title}`,
+            Math.round((completedBreaks / Math.max(1, totalBreakCount)) * 95),
+          );
+
+          const breakData = await getOrPrefetchBreak(
+            activeSession,
+            trackIdx,
+            prevTrack,
+            nextTrack,
+            deepDive,
+            desiredKind,
+          );
+
+          if (breakData?.audioUrl) {
+            segments.push({
+              id: nextId("break"),
+              kind: "break",
+              label:
+                desiredKind === "intro"
+                  ? `Show Intro · ${hostTitle}`
+                  : `${hostTitle} · ${nextTrack.title}`,
+              audioUrl: breakData.audioUrl,
+              playbackRate: appliedBreakSpeed,
+              recordedAt: Date.now(),
+            });
+          }
+        } else if (isOpening && useIntroSfx) {
+          segments.push({
+            id: nextId("sfx-intro"),
+            kind: "sfx-intro",
+            label: "Show Intro Jingle",
+            recordedAt: Date.now(),
+          });
+        }
+
+        segments.push({
+          id: nextId("track"),
+          kind: "track",
+          label: `${nextTrack.artist} - ${nextTrack.title}`,
+          audioUrl: nextTrack.preview!,
+          fadeIn: useFades,
+          fadeOut: useFades,
+          includeNeedleDrop: useNeedleSfx,
+          includeTonearmLift: useNeedleSfx,
+          recordedAt: Date.now(),
+        });
+      }
+
+      const lastTrack = list[playableIndices[playableIndices.length - 1]];
+      if (hasOutroBreak && lastTrack) {
+        if (useChimeSfx) {
+          segments.push({
+            id: nextId("sfx-chime"),
+            kind: "sfx-chime",
+            label: "Studio Chime",
+            recordedAt: Date.now(),
+          });
+        }
+
+        completedBreaks += 1;
+        onProgress(
+          `Preparing show outro (${completedBreaks}/${Math.max(1, totalBreakCount)})…`,
+          Math.round((completedBreaks / Math.max(1, totalBreakCount)) * 95),
+        );
+
+        const outroData = await getOrPrefetchBreak(
+          activeSession,
+          playableIndices[playableIndices.length - 1],
+          lastTrack,
+          null,
+          false,
+          "outro",
+        );
+
+        if (outroData?.audioUrl) {
+          segments.push({
+            id: nextId("outro-break"),
+            kind: "break",
+            label: `Show Outro · ${hostTitle}`,
+            audioUrl: outroData.audioUrl,
+            playbackRate: appliedBreakSpeed,
+            recordedAt: Date.now(),
+          });
+        }
+      }
+
+      if (useIntroSfx) {
+        segments.push({
+          id: nextId("sfx-outro"),
+          kind: "sfx-outro",
+          label: "Show Outro Stinger",
+          recordedAt: Date.now(),
+        });
+      }
+
+      onProgress("All show breaks ready!", 100);
+      return segments;
+    },
+    [getOrPrefetchBreak],
+  );
+
   const schedulePrefetchUpcomingBreak = useCallback(
     (currentIdx: number, sessionId: number) => {
       cancelPrefetchTimer();
       const list = tracksRef.current;
       const nextIdx = findNextPlayableIndex(currentIdx + 1, list);
-      const hostSig = getHostSignature(hostsRef.current);
+      const hostSig = getHostSignature(hostsRef.current, studioSettingsRef.current);
 
       if (nextIdx === -1) {
         if (modeRef.current === "chill") return;
@@ -917,7 +1172,7 @@ export default function PopStudio() {
       banterMode,
       tracks,
     );
-    const cacheKey = `${getHostSignature(hosts)}|intro:${showName}:${"start"}->${firstPlayableTrack.id}:${deepDive ? "deep" : "std"}`;
+    const cacheKey = `${getHostSignature(hosts, studioSettings)}|intro:${effectiveShowName}:${"start"}->${firstPlayableTrack.id}:${deepDive ? "deep" : "std"}`;
     if (breakCacheRef.current.has(cacheKey)) {
       return;
     }
@@ -941,8 +1196,9 @@ export default function PopStudio() {
   }, [
     studioView,
     banterMode,
-    showName,
+    effectiveShowName,
     hosts,
+    studioSettings,
     tracks,
     firstPlayableTrack,
     firstPlayableIndex,
@@ -957,6 +1213,7 @@ export default function PopStudio() {
 
   const playTrackAudio = useCallback(
     async (targetIndex: number) => {
+      finalizeActiveRecordedSegment(false);
       cancelSkipFade();
       cancelCommentaryPause();
       cancelBrowserSpeech();
@@ -988,14 +1245,28 @@ export default function PopStudio() {
       setDuration(0);
       setNotice(null);
 
-      audio.volume = fadeEnabledRef.current ? 0 : 1;
+      audio.volume = fadeEnabledRef.current
+        ? 0
+        : studioSettingsRef.current.musicVolume;
+      audio.playbackRate = 1;
       setFadeStage(fadeEnabledRef.current ? "in" : null);
       audio.src = track.preview;
       audio.load();
 
+      const useNeedleSfx =
+        sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled;
+
       try {
         await audio.play();
-        vinylSfx.playNeedleDrop();
+        if (useNeedleSfx) vinylSfx.playNeedleDrop();
+        activeRecordedIdRef.current = appendRecordedSegment({
+          kind: "track",
+          label: `${track.artist} - ${track.title}`,
+          audioUrl: track.preview,
+          fadeIn: fadeEnabledRef.current,
+          fadeOut: fadeEnabledRef.current,
+          includeNeedleDrop: useNeedleSfx,
+        });
         setIsPlaying(true);
         isPlayingRef.current = true;
       } catch {
@@ -1006,10 +1277,12 @@ export default function PopStudio() {
       schedulePrefetchUpcomingBreak(playableIndex, sessionIdRef.current);
     },
     [
+      appendRecordedSegment,
       cancelBrowserSpeech,
       cancelCommentaryPause,
       cancelPrefetchTimer,
       cancelSkipFade,
+      finalizeActiveRecordedSegment,
       findNextPlayableIndex,
       schedulePrefetchUpcomingBreak,
     ],
@@ -1017,7 +1290,14 @@ export default function PopStudio() {
 
   const completeBroadcastCleanly = useCallback(
     async (sessionId: number, playStinger = true) => {
-      if (playStinger) {
+      finalizeActiveRecordedSegment(false);
+      const useIntroSfx =
+        sfxEnabledRef.current && studioSettingsRef.current.sfxIntroEnabled;
+      if (playStinger && useIntroSfx) {
+        appendRecordedSegment({
+          kind: "sfx-outro",
+          label: "Show Outro Stinger",
+        });
         setPhase("loading-break");
         phaseRef.current = "loading-break";
         setBreakKind("outro");
@@ -1029,7 +1309,8 @@ export default function PopStudio() {
 
       if (audioRef.current) {
         audioRef.current.pause();
-        audioRef.current.volume = 1;
+        audioRef.current.playbackRate = 1;
+        audioRef.current.volume = studioSettingsRef.current.musicVolume;
       }
       setPhase("idle");
       phaseRef.current = "idle";
@@ -1039,9 +1320,9 @@ export default function PopStudio() {
       setDuration(0);
       setFadeStage(null);
       setShowCompleted(true);
-      setNotice("Broadcast complete · Thanks for tuning into POP Studio!");
+      setNotice(`Broadcast complete · Thanks for tuning into ${showNameRef.current}!`);
     },
-    [waitCommentaryPause],
+    [appendRecordedSegment, finalizeActiveRecordedSegment, waitCommentaryPause],
   );
 
   const transitionAfterBreak = useCallback(
@@ -1092,7 +1373,7 @@ export default function PopStudio() {
 
       const activeHosts = hostsRef.current;
       const { voiceA, voiceB, singleVoice, hasEnglishVoice } =
-        pickNaturalSpeechVoices(voices, activeHosts);
+        pickBrowserSpeechDuo(voices, activeHosts);
 
       // Avoid speaking English script with a non-English OS voice (e.g. Dutch nl-NL)
       const canSpeak = speechSupported && hasEnglishVoice;
@@ -1122,7 +1403,6 @@ export default function PopStudio() {
         const turn = breakTurns[i];
         const slot = resolveTurnSlot(turn, activeHosts);
         const hostPersona = slot === "A" ? activeHosts[0] : activeHosts[1];
-        const voiceOption = getVoiceOption(hostPersona.voice);
 
         setSpeechTurnIndex(i);
         setCurrentTime(elapsedBeforeTurn);
@@ -1168,19 +1448,15 @@ export default function PopStudio() {
               } else {
                 utterance.lang = "en-US";
               }
-              utterance.rate = singleVoice
-                ? slot === "A"
-                  ? 0.96
-                  : 1.04
-                : Math.max(0.92, Math.min(1.08, voiceOption.browserRate));
-              const rawPitch = singleVoice
-                ? slot === "A"
-                  ? 0.88
-                  : 1.15
-                : (voiceOption.browserPitch + 1.0) / 2;
-              utterance.pitch = Number(
-                Math.max(0.85, Math.min(1.18, rawPitch)).toFixed(2),
+              const { rate, pitch } = computeBrowserSpeechProsody(
+                hostPersona,
+                chosenVoice ?? null,
+                singleVoice,
+                slot,
               );
+              utterance.rate = rate;
+              utterance.pitch = pitch;
+              utterance.volume = studioSettingsRef.current.voiceVolume;
               utterance.onstart = () => {
                 spokeStarted = true;
               };
@@ -1354,9 +1630,24 @@ export default function PopStudio() {
         isPlayingRef.current = true;
 
         // Cue Show Intro jingle on show open, or studio chime between records
+        const useIntroSfx =
+          sfxEnabledRef.current && studioSettingsRef.current.sfxIntroEnabled;
+        const useChimeSfx =
+          sfxEnabledRef.current && studioSettingsRef.current.sfxChimeEnabled;
+
         if (isShowOpening) {
-          vinylSfx.playShowIntro();
-        } else {
+          if (useIntroSfx) {
+            appendRecordedSegment({
+              kind: "sfx-intro",
+              label: "Show Intro Jingle",
+            });
+            vinylSfx.playShowIntro();
+          }
+        } else if (useChimeSfx) {
+          appendRecordedSegment({
+            kind: "sfx-chime",
+            label: "Studio Chime",
+          });
           vinylSfx.playRadioChime();
         }
 
@@ -1407,13 +1698,32 @@ export default function PopStudio() {
           setDuration(0);
 
           if (breakData.audioUrl && audioRef.current) {
+            const activeDuo = hostsRef.current;
+            const isSolo = studioSettingsRef.current.hostFormat === "solo";
+            const breakSpeed = isSolo
+              ? activeDuo[0].speed ?? 1.0
+              : ((activeDuo[0].speed ?? 1.0) + (activeDuo[1].speed ?? 1.0)) / 2;
+            const appliedBreakSpeed = Math.max(0.85, Math.min(1.2, breakSpeed));
             setSpeechTurnIndex(null);
-            audioRef.current.volume = 1;
+            audioRef.current.volume = studioSettingsRef.current.voiceVolume;
+            audioRef.current.playbackRate = appliedBreakSpeed;
             audioRef.current.src = breakData.audioUrl;
             audioRef.current.load();
 
             try {
               await audioRef.current.play();
+              const hostTitle = isSolo
+                ? activeDuo[0].name
+                : `${activeDuo[0].name} & ${activeDuo[1].name}`;
+              activeRecordedIdRef.current = appendRecordedSegment({
+                kind: "break",
+                label:
+                  resolvedKind === "intro"
+                    ? `Show Intro · ${hostTitle}`
+                    : `${hostTitle} · ${nextTrack.title}`,
+                audioUrl: breakData.audioUrl,
+                playbackRate: appliedBreakSpeed,
+              });
               setIsPlaying(true);
               isPlayingRef.current = true;
               return;
@@ -1443,7 +1753,13 @@ export default function PopStudio() {
         breakKindRef.current = "intro";
         setIsPlaying(true);
         isPlayingRef.current = true;
-        vinylSfx.playShowIntro();
+        if (sfxEnabledRef.current && studioSettingsRef.current.sfxIntroEnabled) {
+          appendRecordedSegment({
+            kind: "sfx-intro",
+            label: "Show Intro Jingle",
+          });
+          vinylSfx.playShowIntro();
+        }
         const ok = await waitCommentaryPause("pre", 1450, activeSession);
         if (!ok || sessionIdRef.current !== activeSession) {
           return;
@@ -1453,6 +1769,7 @@ export default function PopStudio() {
       await playTrackAudio(playableIndex);
     },
     [
+      appendRecordedSegment,
       cancelBrowserSpeech,
       cancelCommentaryPause,
       cancelPrefetchTimer,
@@ -1467,6 +1784,7 @@ export default function PopStudio() {
 
   const triggerShowOutro = useCallback(
     async (lastTrack: Track | null, sessionId: number) => {
+      finalizeActiveRecordedSegment(false);
       cancelSkipFade();
       cancelCommentaryPause();
       cancelBrowserSpeech();
@@ -1475,7 +1793,8 @@ export default function PopStudio() {
       const audio = audioRef.current;
       if (audio) {
         audio.pause();
-        audio.volume = 1;
+        audio.playbackRate = 1;
+        audio.volume = studioSettingsRef.current.voiceVolume;
       }
 
       setShowCompleted(false);
@@ -1498,7 +1817,13 @@ export default function PopStudio() {
       setIsPlaying(true);
       isPlayingRef.current = true;
 
-      vinylSfx.playRadioChime();
+      if (sfxEnabledRef.current && studioSettingsRef.current.sfxChimeEnabled) {
+        appendRecordedSegment({
+          kind: "sfx-chime",
+          label: "Studio Chime",
+        });
+        vinylSfx.playRadioChime();
+      }
 
       const outroData = await getOrPrefetchBreak(
         sessionId,
@@ -1532,13 +1857,29 @@ export default function PopStudio() {
         setDuration(0);
 
         if (outroData.audioUrl && audioRef.current) {
+          const activeDuo = hostsRef.current;
+          const isSolo = studioSettingsRef.current.hostFormat === "solo";
+          const breakSpeed = isSolo
+            ? activeDuo[0].speed ?? 1.0
+            : ((activeDuo[0].speed ?? 1.0) + (activeDuo[1].speed ?? 1.0)) / 2;
+          const appliedOutroSpeed = Math.max(0.85, Math.min(1.2, breakSpeed));
           setSpeechTurnIndex(null);
-          audioRef.current.volume = 1;
+          audioRef.current.volume = studioSettingsRef.current.voiceVolume;
+          audioRef.current.playbackRate = appliedOutroSpeed;
           audioRef.current.src = outroData.audioUrl;
           audioRef.current.load();
 
           try {
             await audioRef.current.play();
+            const hostTitle = isSolo
+              ? activeDuo[0].name
+              : `${activeDuo[0].name} & ${activeDuo[1].name}`;
+            activeRecordedIdRef.current = appendRecordedSegment({
+              kind: "break",
+              label: `Show Outro · ${hostTitle}`,
+              audioUrl: outroData.audioUrl,
+              playbackRate: appliedOutroSpeed,
+            });
             setIsPlaying(true);
             isPlayingRef.current = true;
             return;
@@ -1556,11 +1897,13 @@ export default function PopStudio() {
       await completeBroadcastCleanly(sessionId, true);
     },
     [
+      appendRecordedSegment,
       cancelBrowserSpeech,
       cancelCommentaryPause,
       cancelPrefetchTimer,
       cancelSkipFade,
       completeBroadcastCleanly,
+      finalizeActiveRecordedSegment,
       getOrPrefetchBreak,
       playBrowserHostedBreak,
       waitCommentaryPause,
@@ -1568,6 +1911,7 @@ export default function PopStudio() {
   );
 
   const handleAudioEnded = useCallback(() => {
+    finalizeActiveRecordedSegment(false);
     cancelSkipFade();
     if (phaseRef.current === "playing-break") {
       void transitionAfterBreak(indexRef.current, sessionIdRef.current);
@@ -1585,6 +1929,7 @@ export default function PopStudio() {
     }
   }, [
     cancelSkipFade,
+    finalizeActiveRecordedSegment,
     findNextPlayableIndex,
     startPlaybackAt,
     transitionAfterBreak,
@@ -1592,6 +1937,7 @@ export default function PopStudio() {
   ]);
 
   const handleAudioError = useCallback(() => {
+    finalizeActiveRecordedSegment(false);
     cancelSkipFade();
     if (phaseRef.current === "playing-break") {
       if (turnsRef.current.length > 0) {
@@ -1626,6 +1972,7 @@ export default function PopStudio() {
   }, [
     cancelSkipFade,
     completeBroadcastCleanly,
+    finalizeActiveRecordedSegment,
     findNextPlayableIndex,
     playBrowserHostedBreak,
     playTrackAudio,
@@ -1682,13 +2029,19 @@ export default function PopStudio() {
     if (isPlayingRef.current) {
       cancelSkipFade();
       audio.pause();
-      vinylSfx.playTonearmLift();
+      if (sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled) {
+        vinylSfx.playTonearmLift();
+      }
       setIsPlaying(false);
       isPlayingRef.current = false;
     } else {
       try {
         await audio.play();
-        if (phaseRef.current === "playing-track") {
+        if (
+          phaseRef.current === "playing-track" &&
+          sfxEnabledRef.current &&
+          studioSettingsRef.current.sfxNeedleEnabled
+        ) {
           vinylSfx.playNeedleDrop();
         }
         setIsPlaying(true);
@@ -1712,12 +2065,15 @@ export default function PopStudio() {
 
   const handleSkip = useCallback(() => {
     if (tracksRef.current.length === 0) return;
-    vinylSfx.playTonearmLift();
+    if (sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled) {
+      vinylSfx.playTonearmLift();
+    }
 
     if (
       phaseRef.current === "loading-break" ||
       phaseRef.current === "playing-break"
     ) {
+      finalizeActiveRecordedSegment(false);
       sessionIdRef.current += 1;
       cancelCommentaryPause();
       cancelBrowserSpeech();
@@ -1728,6 +2084,10 @@ export default function PopStudio() {
       void playTrackAudio(indexRef.current);
       return;
     }
+
+    finalizeActiveRecordedSegment(
+      sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled,
+    );
 
     // If user clicks skip again mid-fade, advance right away
     if (isSkippingFadeRef.current) {
@@ -1782,14 +2142,36 @@ export default function PopStudio() {
   const handleJumpToTrack = useCallback(
     (targetIndex: number) => {
       if (!tracksRef.current[targetIndex]) return;
+      finalizeActiveRecordedSegment(sfxEnabledRef.current);
       const prevTrack = tracksRef.current[indexRef.current] ?? null;
       sessionIdRef.current += 1;
       cancelCommentaryPause();
       cancelBrowserSpeech();
       void startPlaybackAt(targetIndex, true, prevTrack);
     },
-    [cancelBrowserSpeech, cancelCommentaryPause, startPlaybackAt],
+    [
+      cancelBrowserSpeech,
+      cancelCommentaryPause,
+      finalizeActiveRecordedSegment,
+      startPlaybackAt,
+    ],
   );
+
+  const handlePreviousTrack = useCallback(() => {
+    const audio = audioRef.current;
+    if (phaseRef.current === "playing-track" && audio && audio.currentTime > 3) {
+      audio.currentTime = 0;
+      setCurrentTime(0);
+      return;
+    }
+    const target = Math.max(0, indexRef.current - 1);
+    if (target !== indexRef.current) {
+      handleJumpToTrack(target);
+    } else if (audio) {
+      audio.currentTime = 0;
+      setCurrentTime(0);
+    }
+  }, [handleJumpToTrack]);
 
   const handleReorderStagedTracks = useCallback((reordered: Track[]) => {
     setTracks(reordered);
@@ -1841,6 +2223,7 @@ export default function PopStudio() {
   const handleLaunchRadioFromCrate = useCallback(async () => {
     const list = tracksRef.current;
     if (list.length === 0) return;
+    clearRecordedMix();
     sessionIdRef.current += 1;
     setNotice(null);
     setShowCompleted(false);
@@ -1854,14 +2237,20 @@ export default function PopStudio() {
     indexRef.current = 0;
     setStudioView("booth");
     await startPlaybackAt(0, true, null, list);
-  }, [startPlaybackAt]);
+  }, [clearRecordedMix, startPlaybackAt]);
 
   const handleApplyHosts = useCallback(
-    (nextHosts: HostDuo) => {
+    (nextHosts: HostDuo, nextFormat: HostFormat) => {
       const sanitized = sanitizeHostDuo(nextHosts);
       vinylSfx.playSoftSwitch();
       setHosts(sanitized);
       hostsRef.current = sanitized;
+      setStudioSettings((prev) => {
+        const updated = { ...prev, hostFormat: nextFormat };
+        studioSettingsRef.current = updated;
+        saveStudioSettings(updated);
+        return updated;
+      });
       try {
         window.localStorage.setItem(
           HOSTS_STORAGE_KEY,
@@ -1880,8 +2269,34 @@ export default function PopStudio() {
     [cancelPrefetchTimer, schedulePrefetchUpcomingBreak],
   );
 
+  const handleApplyStudioSettings = useCallback(
+    (nextSettings: StudioSettings) => {
+      setStudioSettings(nextSettings);
+      studioSettingsRef.current = nextSettings;
+      saveStudioSettings(nextSettings);
+      breakCacheRef.current.clear();
+      cancelPrefetchTimer();
+      setIsCustomizerOpen(false);
+      if (phaseRef.current === "playing-track") {
+        schedulePrefetchUpcomingBreak(indexRef.current, sessionIdRef.current);
+      }
+    },
+    [cancelPrefetchTimer, schedulePrefetchUpcomingBreak],
+  );
+
+  const handleChangeDeckMode = useCallback((mode: PlayerDeckMode) => {
+    vinylSfx.playSoftSwitch();
+    setStudioSettings((prev) => {
+      const updated = { ...prev, deckMode: mode };
+      studioSettingsRef.current = updated;
+      saveStudioSettings(updated);
+      return updated;
+    });
+  }, []);
+
   const handleReturnToCrate = useCallback(() => {
     vinylSfx.playSoftSwitch();
+    finalizeActiveRecordedSegment(false);
     sessionIdRef.current += 1;
     cancelSkipFade();
     cancelCommentaryPause();
@@ -1901,7 +2316,13 @@ export default function PopStudio() {
     setShowCompleted(false);
     setNotice(null);
     setStudioView("arrange");
-  }, [cancelBrowserSpeech, cancelCommentaryPause, cancelPrefetchTimer, cancelSkipFade]);
+  }, [
+    cancelBrowserSpeech,
+    cancelCommentaryPause,
+    cancelPrefetchTimer,
+    cancelSkipFade,
+    finalizeActiveRecordedSegment,
+  ]);
 
   const handleBuildPlaylist = useCallback(
     async (customText?: string) => {
@@ -1937,6 +2358,7 @@ export default function PopStudio() {
           audioRef.current.removeAttribute("src");
         }
         revokeAllObjectUrls();
+        clearRecordedMix();
         breakCacheRef.current.clear();
         sessionIdRef.current += 1;
 
@@ -1968,6 +2390,7 @@ export default function PopStudio() {
       cancelBrowserSpeech,
       cancelPrefetchTimer,
       cancelSkipFade,
+      clearRecordedMix,
       revokeAllObjectUrls,
       songText,
     ],
@@ -1999,6 +2422,7 @@ export default function PopStudio() {
         audioRef.current.removeAttribute("src");
       }
       revokeAllObjectUrls();
+      clearRecordedMix();
       breakCacheRef.current.clear();
       sessionIdRef.current += 1;
 
@@ -2080,6 +2504,7 @@ export default function PopStudio() {
       cancelBrowserSpeech,
       cancelPrefetchTimer,
       cancelSkipFade,
+      clearRecordedMix,
       revokeAllObjectUrls,
     ],
   );
@@ -2213,24 +2638,28 @@ export default function PopStudio() {
   }, [tracks, currentIndex]);
 
   const statusLine = useMemo(() => {
+    const isSolo = studioSettings.hostFormat === "solo";
+    const hostIntroSubject = isSolo
+      ? `${hostA.name} is`
+      : `${hostA.name} and ${hostB.name} are`;
     if (phase === "loading-break") {
       if (breakKind === "intro") {
         if (pauseStage === "pre") {
-          return "Show Intro · Tuning into POP Studio…";
+          return `Show Intro · Tuning into ${effectiveShowName}…`;
         }
         if (pauseStage === "post") {
           return "Dropping the opening needle…";
         }
-        return `${hostA.name} and ${hostB.name} are opening the show…`;
+        return `${hostIntroSubject} opening the show…`;
       }
       if (breakKind === "outro") {
         if (pauseStage === "pre") {
           return "Show Outro · Cueing the sign-off mics…";
         }
         if (pauseStage === "post") {
-          return "Signing off POP Studio…";
+          return `Signing off ${effectiveShowName}…`;
         }
-        return `${hostA.name} and ${hostB.name} are wrapping up the show…`;
+        return `${hostIntroSubject} wrapping up the show…`;
       }
       if (pauseStage === "pre") {
         return "Cueing the studio mics…";
@@ -2238,12 +2667,15 @@ export default function PopStudio() {
       if (pauseStage === "post") {
         return "Dropping the needle next…";
       }
-      return "The hosts are getting their notes together…";
+      return isSolo
+        ? `${hostA.name} is getting notes together…`
+        : "The hosts are getting their notes together…";
     }
     if (phase === "playing-break") {
-      if (breakKind === "intro") return "Hosts talking · Show Intro";
-      if (breakKind === "outro") return "Hosts talking · Show Outro";
-      return "Hosts talking";
+      const label = isSolo ? `${hostA.name} on mic` : "Hosts talking";
+      if (breakKind === "intro") return `${label} · Show Intro`;
+      if (breakKind === "outro") return `${label} · Show Outro`;
+      return label;
     }
     if (phase === "playing-track") {
       const base = currentTrack?.isLocalFile
@@ -2254,7 +2686,27 @@ export default function PopStudio() {
       return base;
     }
     return "Needle resting";
-  }, [phase, breakKind, pauseStage, currentTrack, fadeStage, hostA.name, hostB.name]);
+  }, [
+    phase,
+    breakKind,
+    pauseStage,
+    currentTrack,
+    fadeStage,
+    hostA.name,
+    hostB.name,
+    studioSettings.hostFormat,
+    effectiveShowName,
+  ]);
+
+  const effectivePalette = useMemo(
+    () =>
+      resolveStudioPalette(
+        albumPalette,
+        studioSettings.themePreset,
+        studioSettings.customAccent,
+      ),
+    [albumPalette, studioSettings.themePreset, studioSettings.customAccent],
+  );
 
   const glowColor =
     activeHostSlot === "A"
@@ -2262,7 +2714,7 @@ export default function PopStudio() {
       : activeHostSlot === "B"
         ? "rgba(130, 240, 200, 0.65)"
         : isRecordSpinning || studioView === "booth"
-          ? albumPalette.glow
+          ? effectivePalette.glow
           : DEFAULT_AMBIENT_PALETTE.glow;
 
   const subtitleParts = useMemo(() => {
@@ -2310,83 +2762,92 @@ export default function PopStudio() {
     };
   }, [studioView, currentTrack?.id, currentTrack?.art, failedArtIds, tracks, currentIndex]);
 
-  // Sync extracted album cover ambient tokens onto CSS custom properties & data-ambient attribute
+  // Background Discogs / Cover Art Archive lookup for real disc artwork & colored vinyl pressings
+  useEffect(() => {
+    if (studioView !== "booth" || !currentTrack) return;
+    if (discInfoByTrackId[currentTrack.id]) return;
+
+    let cancelled = false;
+    const params = new URLSearchParams({
+      artist: currentTrack.artist,
+      title: currentTrack.title,
+      album: currentTrack.album || "",
+    });
+
+    void fetch(`/api/disc-art?${params.toString()}`)
+      .then((res) => (res.ok ? (res.json() as Promise<DiscArtInfo>) : null))
+      .then((info) => {
+        if (!cancelled && info) {
+          setDiscInfoByTrackId((prev) => ({
+            ...prev,
+            [currentTrack.id]: info,
+          }));
+        }
+      })
+      .catch(() => {
+        // Keep standard album cover fallback
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [studioView, currentTrack, discInfoByTrackId]);
+
+  // Sync resolved studio / album theme tokens onto CSS custom properties & data-ambient attribute
   useEffect(() => {
     const rootEl = document.documentElement;
-    rootEl.dataset.ambient = albumPalette.isDarkAmbient ? "dark" : "light";
+    rootEl.dataset.ambient = effectivePalette.isDarkAmbient ? "dark" : "light";
     const root = rootEl.style;
-    root.setProperty("--ps-canvas", albumPalette.canvas);
-    root.setProperty("--ps-cloud-1", albumPalette.cloud1);
-    root.setProperty("--ps-cloud-2", albumPalette.cloud2);
-    root.setProperty("--ps-cloud-3", albumPalette.cloud3);
-    root.setProperty("--ps-ink", albumPalette.ink);
-    root.setProperty("--ps-muted", albumPalette.muted);
-    root.setProperty("--ps-accent", albumPalette.accent);
-    root.setProperty("--ps-accent-hover", albumPalette.accentHover);
-    root.setProperty("--ps-accent-border", albumPalette.accentBorder);
-    root.setProperty("--ps-accent-ink", albumPalette.accentInk);
-    root.setProperty("--ps-accent-2", albumPalette.accent2);
-    root.setProperty("--ps-accent-2-border", albumPalette.accent2Border);
-    root.setProperty("--ps-accent-2-ink", albumPalette.accent2Ink);
-    root.setProperty("--ps-border", albumPalette.border);
-    root.setProperty("--ps-glow", albumPalette.glow);
-    root.setProperty("--ps-shadow", albumPalette.shadow);
-    root.setProperty("--ps-progress-from", albumPalette.progressFrom);
-    root.setProperty("--ps-progress-via", albumPalette.progressVia);
-    root.setProperty("--ps-progress-to", albumPalette.progressTo);
-  }, [albumPalette]);
+    root.setProperty("--ps-canvas", effectivePalette.canvas);
+    root.setProperty("--ps-cloud-1", effectivePalette.cloud1);
+    root.setProperty("--ps-cloud-2", effectivePalette.cloud2);
+    root.setProperty("--ps-cloud-3", effectivePalette.cloud3);
+    root.setProperty("--ps-ink", effectivePalette.ink);
+    root.setProperty("--ps-muted", effectivePalette.muted);
+    root.setProperty("--ps-accent", effectivePalette.accent);
+    root.setProperty("--ps-accent-hover", effectivePalette.accentHover);
+    root.setProperty("--ps-accent-border", effectivePalette.accentBorder);
+    root.setProperty("--ps-accent-ink", effectivePalette.accentInk);
+    root.setProperty("--ps-accent-2", effectivePalette.accent2);
+    root.setProperty("--ps-accent-2-border", effectivePalette.accent2Border);
+    root.setProperty("--ps-accent-2-ink", effectivePalette.accent2Ink);
+    root.setProperty("--ps-border", effectivePalette.border);
+    root.setProperty("--ps-glow", effectivePalette.glow);
+    root.setProperty("--ps-shadow", effectivePalette.shadow);
+    root.setProperty("--ps-progress-from", effectivePalette.progressFrom);
+    root.setProperty("--ps-progress-via", effectivePalette.progressVia);
+    root.setProperty("--ps-progress-to", effectivePalette.progressTo);
+  }, [effectivePalette]);
 
   return (
     <div className="min-h-screen bg-[var(--ps-canvas)] text-[var(--ps-ink)] theme-transition flex flex-col relative overflow-x-hidden">
-      {/* Full-Bleed Cover-Matched Ambient Backdrop & Drifting Glow Orbs */}
+      {/* Subtle Apple-style Ambient Artwork Wash */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 overflow-hidden"
       >
-        {studioView === "booth" && hasArt && currentTrack?.art && (
-          <>
-            <img
-              src={currentTrack.art}
-              alt=""
-              referrerPolicy="no-referrer"
-              className={
-                albumPalette.isDarkAmbient
-                  ? "absolute inset-0 w-full h-full object-cover scale-125 blur-[92px] saturate-150 opacity-55 transition-opacity duration-700"
-                  : "absolute inset-0 w-full h-full object-cover scale-125 blur-[90px] saturate-140 opacity-45 transition-opacity duration-700"
-              }
-            />
-            {albumPalette.isDarkAmbient && (
-              <div className="absolute inset-0 bg-black/22" />
-            )}
-          </>
-        )}
-        <motion.div
-          className="absolute -top-28 -left-24 w-[520px] h-[520px] rounded-full bg-[var(--ps-cloud-1)] blur-3xl theme-transition"
-          animate={
-            prefersReducedMotion
-              ? undefined
-              : { x: [0, 28, 0], y: [0, 18, 0], scale: [1, 1.05, 1] }
-          }
-          transition={{ duration: 18, repeat: Infinity, ease: "easeInOut" }}
-        />
-        <motion.div
-          className="absolute top-1/5 -right-32 w-[540px] h-[540px] rounded-full bg-[var(--ps-cloud-2)] blur-3xl theme-transition"
-          animate={
-            prefersReducedMotion
-              ? undefined
-              : { x: [0, -24, 0], y: [0, 22, 0], scale: [1, 1.06, 1] }
-          }
-          transition={{ duration: 22, repeat: Infinity, ease: "easeInOut" }}
-        />
-        <motion.div
-          className="absolute -bottom-24 left-1/4 w-[500px] h-[500px] rounded-full bg-[var(--ps-cloud-3)] blur-3xl theme-transition"
-          animate={
-            prefersReducedMotion
-              ? undefined
-              : { x: [0, 20, 0], y: [0, -18, 0] }
-          }
-          transition={{ duration: 20, repeat: Infinity, ease: "easeInOut" }}
-        />
+        {studioView === "booth" &&
+          hasArt &&
+          currentTrack?.art &&
+          studioSettings.themePreset === "auto" && (
+            <>
+              <img
+                src={currentTrack.art}
+                alt=""
+                referrerPolicy="no-referrer"
+                className={
+                  effectivePalette.isDarkAmbient
+                    ? "absolute inset-0 w-full h-full object-cover scale-125 blur-[110px] saturate-130 opacity-40 transition-opacity duration-700"
+                    : "absolute inset-0 w-full h-full object-cover scale-125 blur-[110px] saturate-120 opacity-24 transition-opacity duration-700"
+                }
+              />
+              {effectivePalette.isDarkAmbient && (
+                <div className="absolute inset-0 bg-black/35" />
+              )}
+            </>
+          )}
+        <div className="absolute -top-40 left-1/2 -translate-x-1/2 w-[900px] h-[520px] rounded-full bg-[var(--ps-cloud-1)] blur-3xl opacity-75 theme-transition" />
+        <div className="absolute -bottom-48 -right-28 w-[580px] h-[580px] rounded-full bg-[var(--ps-cloud-2)] blur-3xl opacity-60 theme-transition" />
       </div>
 
       <audio
@@ -2432,73 +2893,144 @@ export default function PopStudio() {
         aria-label="Match local audio files to crate tracks"
       />
 
-      {/* Liquid Glass Header */}
-      <header className="relative z-20 border-b liquid-glass-bar">
-        <div className="max-w-[1200px] mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
-          <div className="flex items-center gap-3 shrink-0">
-            <div className="w-9 h-9 rounded-xl border border-white/60 bg-white/40 overflow-hidden shadow-xs shrink-0 flex items-center justify-center">
+      {/* Clean 3-Zone Apple Toolbar Header */}
+      <header className="sticky top-0 z-20 border-b liquid-glass-bar">
+        <div className="max-w-[1160px] mx-auto px-4 sm:px-8 h-14 flex items-center justify-between gap-3">
+          {/* Left: Station Mark & Live Status */}
+          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+            <div className="w-8 h-8 rounded-lg border border-[var(--ps-border)] bg-black/5 dark:bg-white/10 overflow-hidden shrink-0 flex items-center justify-center">
               {!logoFailed ? (
                 <img
                   src="/src/assets/images/pop_studio_vinyl_logo_1796832504922.jpg"
-                  alt="POP Studio retro vinyl logo"
+                  alt="POP Studio logo"
                   referrerPolicy="no-referrer"
                   onError={() => setLogoFailed(true)}
                   className="w-full h-full object-cover"
                 />
               ) : (
                 <Disc3
-                  className="w-5 h-5 text-[var(--ps-muted)]"
+                  className="w-4 h-4 text-[var(--ps-muted)]"
                   aria-hidden="true"
                 />
               )}
             </div>
-            <span className="font-display text-xl font-bold tracking-tight text-[var(--ps-ink)] whitespace-nowrap shrink-0">
-              POP Studio
+            <span className="font-display text-[17px] font-semibold tracking-tight text-[var(--ps-ink)] whitespace-nowrap max-w-[140px] sm:max-w-[200px] truncate">
+              {studioSettings.stationName.trim() || "POP Studio"}
             </span>
+            <div
+              role="status"
+              aria-live="polite"
+              className="hidden sm:inline-flex items-center gap-1.5 pl-2 border-l border-[var(--ps-border)] text-[11px] font-medium text-[var(--ps-muted)] whitespace-nowrap shrink-0"
+            >
+              <span
+                aria-hidden="true"
+                className={
+                  isOnAir
+                    ? "w-2 h-2 rounded-full bg-[#FA2D48]"
+                    : "w-2 h-2 rounded-full bg-current opacity-25"
+                }
+              />
+              <span className={isOnAir ? "text-[var(--ps-ink)] font-semibold" : ""}>
+                {isOnAir ? "On Air" : "Standby"}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {/* Center: Clean Segmented View Switcher */}
+          {tracks.length > 0 && (
+            <nav
+              aria-label="Studio workspace views"
+              className="hidden md:flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)] shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (studioView === "booth") {
+                    handleReturnToCrate();
+                  }
+                  vinylSfx.playSoftSwitch();
+                  setNotice(null);
+                  setStudioView("input");
+                }}
+                className={
+                  studioView === "input"
+                    ? "px-3 py-1 rounded-md liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                    : "px-3 py-1 rounded-md text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0"
+                }
+              >
+                Add Songs
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (studioView === "booth") {
+                    handleReturnToCrate();
+                  } else {
+                    vinylSfx.playSoftSwitch();
+                    setNotice(null);
+                    setStudioView("arrange");
+                  }
+                }}
+                className={
+                  studioView === "arrange"
+                    ? "px-3 py-1 rounded-md liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                    : "px-3 py-1 rounded-md text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0"
+                }
+              >
+                Arrange
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (studioView !== "booth") {
+                    void handleLaunchRadioFromCrate();
+                  }
+                }}
+                className={
+                  studioView === "booth"
+                    ? "px-3 py-1 rounded-md liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                    : "px-3 py-1 rounded-md text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0"
+                }
+              >
+                On Air
+              </button>
+            </nav>
+          )}
+
+          {/* Right: Quiet Toolbar Actions */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
                 vinylSfx.playSoftSwitch();
                 setIsHostModalOpen(true);
               }}
-              aria-label={`Change commenters, currently ${hostA.name} and ${hostB.name}`}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+              aria-label={
+                studioSettings.hostFormat === "solo"
+                  ? `Change host, currently ${hostA.name}`
+                  : `Change commenters, currently ${hostA.name} and ${hostB.name}`
+              }
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
             >
-              <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="max-w-[130px] sm:max-w-none truncate">
-                {hostA.name} &amp; {hostB.name}
+              <Users className="w-3.5 h-3.5 text-[var(--ps-muted)] shrink-0" aria-hidden="true" />
+              <span className="max-w-[115px] sm:max-w-[150px] truncate">
+                {studioSettings.hostFormat === "solo"
+                  ? hostA.name
+                  : `${hostA.name} & ${hostB.name}`}
               </span>
             </button>
 
             <button
               type="button"
-              aria-pressed={sfxEnabled}
-              aria-label={
-                sfxEnabled
-                  ? "Vinyl sound effects enabled"
-                  : "Vinyl sound effects muted"
-              }
               onClick={() => {
-                const next = !sfxEnabled;
-                setSfxEnabled(next);
-                vinylSfx.setEnabled(next);
-                if (next) vinylSfx.playSoftSwitch();
+                vinylSfx.playSoftSwitch();
+                setIsCustomizerOpen(true);
               }}
-              className={
-                sfxEnabled
-                  ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
-                  : "inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ps-muted)] liquid-glass-subtle rounded-lg hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
-              }
+              aria-label="Customize radio station, deck, theme, and mix"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
             >
-              {sfxEnabled ? (
-                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-              <span className="hidden sm:inline">SFX</span>
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--ps-muted)] shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">Customize</span>
             </button>
 
             {!isDesktopApp && exeDownload && (
@@ -2512,111 +3044,57 @@ export default function PopStudio() {
                     ? `Download ${exeDownload.filename} (${Math.round(exeDownload.sizeBytes / (1024 * 1024))} MB)`
                     : `Download ${exeDownload.filename}`
                 }
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
               >
-                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Download now</span>
+                <Download className="w-3.5 h-3.5 text-[var(--ps-muted)] shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Get App</span>
               </a>
             )}
-
-            {studioView === "booth" && tracks.length > 0 && (
-              <button
-                type="button"
-                onClick={handleReturnToCrate}
-                className="px-3.5 py-1.5 text-sm font-medium text-[var(--ps-ink)] liquid-glass-control rounded-lg whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
-              >
-                Edit crate
-              </button>
-            )}
-
-            <div
-              role="status"
-              aria-live="polite"
-              className={
-                isOnAir
-                  ? "flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-rose-200/75 bg-rose-500/20 backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.4)] whitespace-nowrap shrink-0 transition-colors"
-                  : "flex items-center gap-2.5 px-3 py-1.5 rounded-lg liquid-glass-subtle whitespace-nowrap shrink-0 transition-colors"
-              }
-            >
-              <span
-                aria-hidden="true"
-                className={
-                  isOnAir
-                    ? "w-2.5 h-2.5 rounded-full bg-[#FB7185] shadow-[0_0_12px_rgba(251,113,133,0.85)] transition-all duration-200"
-                    : "w-2.5 h-2.5 rounded-full bg-current opacity-35 transition-all duration-200"
-                }
-              />
-              <span
-                className={
-                  isOnAir
-                    ? albumPalette.isDarkAmbient
-                      ? "text-xs font-semibold tracking-wide text-rose-100"
-                      : "text-xs font-semibold tracking-wide text-[#9D174D]"
-                    : "text-xs font-medium tracking-wide text-[var(--ps-muted)]"
-                }
-              >
-                {isOnAir ? "On air" : "Off air"}
-              </span>
-            </div>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="relative z-10 flex-1 max-w-[1200px] w-full mx-auto px-5 sm:px-8 py-8 pb-32">
+      <main
+        className={
+          studioView === "input"
+            ? "relative z-10 flex-1 max-w-[1160px] w-full mx-auto px-4 sm:px-8 py-8 sm:py-10"
+            : "relative z-10 flex-1 max-w-[1160px] w-full mx-auto px-4 sm:px-8 py-6 sm:py-8 pb-24"
+        }
+      >
         <AnimatePresence mode="wait">
           {studioView === "input" ? (
             <motion.section
               key="setup-crate"
               aria-label="Playlist setup"
-              initial={prefersReducedMotion ? false : { opacity: 0, y: 14 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={prefersReducedMotion ? undefined : { opacity: 0, y: -10 }}
-              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-              className="max-w-3xl mx-auto pt-4 sm:pt-8"
+              exit={prefersReducedMotion ? undefined : { opacity: 0, y: -8 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              className="max-w-2xl mx-auto pt-2 sm:pt-6"
             >
-              <div className="flex items-center justify-between gap-6 mb-7">
-                <div>
-                  <h1 className="font-display text-3xl sm:text-5xl font-semibold tracking-tight text-[var(--ps-ink)] leading-[1.12] [text-wrap:balance]">
-                    Paste your songs and {hostA.name} and {hostB.name} will host it.
-                  </h1>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      vinylSfx.playSoftSwitch();
-                      setIsHostModalOpen(true);
-                    }}
-                    className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
-                  >
-                    <Users className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Change commenters</span>
-                  </button>
-                </div>
-
-                <div
-                  aria-hidden="true"
-                  className="hidden sm:flex relative w-24 h-24 shrink-0 items-center justify-center"
-                >
-                  <div className="relative w-24 h-24 rounded-full vinyl-disc-realistic vinyl-rotor flex items-center justify-center">
-                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#FFD7BA] via-[#FFD4E2] to-[#C7F5E4] flex items-center justify-center border border-white/80 shadow-inner relative">
-                      <div className="w-1.5 h-1.5 rounded-full bg-[#2A213B] ring-1 ring-white/70" />
-                    </div>
-                  </div>
-                  <div className="pointer-events-none absolute inset-0 rounded-full vinyl-specular-overlay" />
-                </div>
+              <div className="mb-6">
+                <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--ps-ink)] leading-[1.15] [text-wrap:balance]">
+                  Turn any playlist into your radio show.
+                </h1>
+                <p className="mt-2 text-sm sm:text-base text-[var(--ps-muted)]">
+                  {studioSettings.hostFormat === "solo"
+                    ? `Paste tracks or links below and ${hostA.name} will host every spin.`
+                    : `Paste tracks or links below and ${hostA.name} & ${hostB.name} will host every spin.`}
+                </p>
               </div>
 
-              <div className="liquid-glass-surface rounded-3xl p-6 sm:p-8 space-y-6">
+              <div className="liquid-glass-surface rounded-2xl p-5 sm:p-7 space-y-5">
                 <div>
-                  <div className="flex items-center justify-between gap-4 mb-2.5">
+                  <div className="flex items-center justify-between gap-4 mb-2">
                     <label
                       htmlFor="playlist-textarea"
-                      className="text-sm font-medium text-[var(--ps-ink)]"
+                      className="text-xs font-semibold text-[var(--ps-ink)]"
                     >
-                      Songs or Spotify / Apple Music Links (one per line)
+                      Songs or Spotify / Apple Music Links
                     </label>
                     <span className="text-xs font-mono tabular-nums text-[var(--ps-muted)]">
-                      {Math.min(lineCount, 50)} / 50 lines
+                      {Math.min(lineCount, 50)} / 50
                     </span>
                   </div>
 
@@ -2626,14 +3104,14 @@ export default function PopStudio() {
                     value={songText}
                     onChange={(e) => setSongText(e.target.value)}
                     placeholder="Daft Punk - Get Lucky&#10;https://open.spotify.com/playlist/...&#10;https://music.apple.com/us/playlist/..."
-                    className="w-full rounded-2xl liquid-glass-subtle px-4 py-3 text-sm sm:text-base text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA] studio-scroll resize-y"
+                    className="w-full rounded-xl bg-black/[0.03] dark:bg-white/[0.05] border border-[var(--ps-border)] px-3.5 py-3 text-sm text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] studio-scroll resize-y"
                   />
                   <p className="mt-2 text-xs text-[var(--ps-muted)]">
-                    Paste &ldquo;Artist - Title&rdquo; lines or public Spotify / Apple Music playlist, album, and track links (plays 30-second previews).
+                    One &ldquo;Artist - Title&rdquo; per line, or paste public Spotify / Apple Music links (30-second previews).
                   </p>
                   {lineCount > 50 && (
-                    <p className="mt-1.5 text-xs text-[#9A4D1A]">
-                      Only the first 50 lines will be queued for this pressing.
+                    <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400">
+                      Only the first 50 lines will be queued for this show.
                     </p>
                   )}
                 </div>
@@ -2641,65 +3119,53 @@ export default function PopStudio() {
                 {notice && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-white/70 bg-[#FFE8D6]/85 backdrop-blur-md px-4 py-3 text-sm text-[#7C3F12]"
+                    className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs sm:text-sm text-[var(--ps-ink)]"
                   >
                     {notice}
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <motion.button
                     type="button"
-                    whileHover={prefersReducedMotion ? undefined : { y: -1 }}
-                    whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
+                    whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
                     disabled={isBuildingPlaylist}
                     onClick={() => handleBuildPlaylist()}
-                    className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] border border-[var(--ps-accent-border)] font-semibold text-sm disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_8px_20px_-6px_var(--ps-shadow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] font-semibold text-sm disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] focus-visible:ring-offset-2"
                   >
                     <ListMusic className="w-4 h-4" aria-hidden="true" />
                     <span>
-                      {isBuildingPlaylist
-                        ? "Pulling records…"
-                        : "Build playlist"}
+                      {isBuildingPlaylist ? "Loading tracks…" : "Build Playlist"}
                     </span>
                   </motion.button>
 
-                  <motion.button
+                  <button
                     type="button"
-                    whileHover={prefersReducedMotion ? undefined : { y: -1 }}
-                    whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
                     disabled={isBuildingPlaylist}
                     onClick={() => {
                       setSongText(SAMPLE_SONGS);
                       void handleBuildPlaylist(SAMPLE_SONGS);
                     }}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[var(--ps-accent-2)]/85 border border-[var(--ps-accent-2-border)] text-[var(--ps-accent-2-ink)] backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] text-sm font-medium hover:brightness-97 disabled:opacity-60 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl liquid-glass-control text-sm font-medium text-[var(--ps-ink)] disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
                     <span>Load sample mix</span>
-                  </motion.button>
+                  </button>
                 </div>
 
-                <div className="pt-5 border-t border-white/55 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <p className="text-sm font-medium text-[var(--ps-ink)]">
-                      Spin your own digital records
-                    </p>
-                    <p className="text-xs text-[var(--ps-muted)] mt-0.5">
-                      Files play locally in full and never leave your browser.
-                    </p>
-                  </div>
+                <div className="pt-4 border-t border-[var(--ps-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs text-[var(--ps-muted)]">
+                    Have MP3, M4A, WAV, or FLAC files? Upload them to play full-length songs locally.
+                  </p>
 
-                  <motion.button
+                  <button
                     type="button"
-                    whileHover={prefersReducedMotion ? undefined : { y: -1 }}
-                    whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
                     disabled={isBuildingPlaylist}
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#D8FAEE]/80 backdrop-blur-md border border-white/80 text-sm font-medium text-[#115E49] hover:bg-[#C7F5E4]/90 disabled:opacity-60 shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5EEAD4]"
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
-                    <Upload className="w-4 h-4" aria-hidden="true" />
-                    <span>Or upload MP3s to play full songs</span>
-                  </motion.button>
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Upload audio files</span>
+                  </button>
                 </div>
               </div>
             </motion.section>
@@ -2707,19 +3173,19 @@ export default function PopStudio() {
             <motion.section
               key="arrange-crate"
               aria-label="Arrange broadcast order"
-              initial={prefersReducedMotion ? false : { opacity: 0, y: 14 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={prefersReducedMotion ? undefined : { opacity: 0, y: -10 }}
-              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-              className="max-w-3xl mx-auto pt-2 sm:pt-6"
+              exit={prefersReducedMotion ? undefined : { opacity: 0, y: -8 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              className="max-w-3xl mx-auto pt-1 sm:pt-4"
             >
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-5">
                 <div>
-                  <h1 className="font-display text-2xl sm:text-4xl font-semibold tracking-tight text-[var(--ps-ink)] [text-wrap:balance]">
+                  <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ps-ink)] [text-wrap:balance]">
                     Arrange your crate
                   </h1>
-                  <p className="mt-1.5 text-sm text-[var(--ps-muted)]">
-                    Drag records into your order or shuffle before going on air
+                  <p className="mt-1 text-xs sm:text-sm text-[var(--ps-muted)]">
+                    Drag to reorder before going on air
                     <span className="mx-1.5" aria-hidden="true">
                       ·
                     </span>
@@ -2729,34 +3195,32 @@ export default function PopStudio() {
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                  <motion.button
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
                     type="button"
-                    whileTap={prefersReducedMotion ? undefined : { scale: 0.96 }}
                     disabled={tracks.length <= 1}
                     onClick={handleShuffleStagedTracks}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--ps-accent-2)]/85 border border-[var(--ps-accent-2-border)] text-sm font-medium text-[var(--ps-accent-2-ink)] backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] hover:brightness-97 disabled:opacity-50 transition-all whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-ink)] disabled:opacity-45 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
-                    <Shuffle className="w-4 h-4" aria-hidden="true" />
+                    <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Shuffle</span>
-                  </motion.button>
+                  </button>
 
                   {tracks.some((t) => !t.isLocalFile) && (
-                    <motion.button
+                    <button
                       type="button"
-                      whileTap={prefersReducedMotion ? undefined : { scale: 0.96 }}
                       onClick={() => matchFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#D8FAEE]/80 backdrop-blur-md border border-white/80 text-sm font-medium text-[#115E49] hover:bg-[#C7F5E4]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5EEAD4]"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                     >
-                      <Upload className="w-4 h-4" aria-hidden="true" />
-                      <span>Match full MP3s</span>
-                    </motion.button>
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Match MP3s</span>
+                    </button>
                   )}
 
                   <button
                     type="button"
                     onClick={handleResetStagedOrder}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl liquid-glass-control text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                   >
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Reset</span>
@@ -2769,35 +3233,34 @@ export default function PopStudio() {
                       setNotice(null);
                       setStudioView("input");
                     }}
-                    className="px-3.5 py-2.5 rounded-xl liquid-glass-control text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                    className="md:hidden px-3 py-2 rounded-xl liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                   >
                     Edit songs
                   </button>
 
                   <motion.button
                     type="button"
-                    whileHover={prefersReducedMotion ? undefined : { y: -1 }}
-                    whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
+                    whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
                     onClick={() => void handleLaunchRadioFromCrate()}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] border border-[var(--ps-accent-border)] font-semibold text-sm transition-colors whitespace-nowrap shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_8px_20px_-6px_var(--ps-shadow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] font-semibold text-xs sm:text-sm transition-colors whitespace-nowrap shrink-0 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] focus-visible:ring-offset-2"
                   >
                     <Radio className="w-4 h-4" aria-hidden="true" />
-                    <span>Start the show</span>
+                    <span>Start Show</span>
                   </motion.button>
                 </div>
               </div>
 
               {(crateNote || notice) && (
-                <div className="mb-4 space-y-2.5">
+                <div className="mb-4 space-y-2">
                   {crateNote && (
-                    <div className="rounded-2xl liquid-glass-subtle px-4 py-3 text-xs sm:text-sm text-[var(--ps-ink)]">
+                    <div className="rounded-xl liquid-glass-subtle px-3.5 py-2.5 text-xs text-[var(--ps-muted)]">
                       {crateNote}
                     </div>
                   )}
                   {notice && (
                     <div
                       role="status"
-                      className="rounded-2xl border border-white/80 bg-[#E8FDF5]/85 backdrop-blur-md px-4 py-3 text-xs sm:text-sm text-[#115E49]"
+                      className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-[var(--ps-ink)]"
                     >
                       {notice}
                     </div>
@@ -2805,12 +3268,12 @@ export default function PopStudio() {
                 </div>
               )}
 
-              <div className="liquid-glass-surface rounded-3xl p-4 sm:p-5">
+              <div className="liquid-glass-surface rounded-2xl overflow-hidden">
                 <Reorder.Group
                   axis="y"
                   values={tracks}
                   onReorder={handleReorderStagedTracks}
-                  className="space-y-2.5"
+                  className="divide-y divide-[var(--ps-border)]"
                 >
                   {tracks.map((track, idx) => {
                     const playable = Boolean(track.preview);
@@ -2819,21 +3282,21 @@ export default function PopStudio() {
                         key={track.id}
                         value={track}
                         whileDrag={{
-                          scale: 1.015,
-                          boxShadow: "0 16px 34px rgba(88, 68, 122, 0.16)",
+                          scale: 1.01,
+                          boxShadow: "0 12px 28px rgba(0, 0, 0, 0.14)",
                         }}
-                        className="group flex items-center gap-3 p-2.5 sm:p-3 rounded-2xl liquid-glass-subtle hover:border-white cursor-grab active:cursor-grabbing select-none transition-colors"
+                        className="group flex items-center gap-3 px-3.5 sm:px-4 py-2.5 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-grab active:cursor-grabbing select-none transition-colors"
                       >
                         <GripVertical
-                          className="w-4 h-4 text-[var(--ps-muted)]/75 shrink-0"
+                          className="w-4 h-4 text-[var(--ps-muted)]/60 shrink-0"
                           aria-hidden="true"
                         />
 
-                        <span className="w-6 text-xs font-mono tabular-nums text-[var(--ps-muted)] shrink-0 text-right">
-                          {String(idx + 1).padStart(2, "0")}
+                        <span className="w-5 text-xs font-mono tabular-nums text-[var(--ps-muted)] shrink-0 text-right">
+                          {idx + 1}
                         </span>
 
-                        <div className="w-11 h-11 rounded-lg overflow-hidden border border-white/75 bg-white/60 shrink-0 flex items-center justify-center">
+                        <div className="w-10 h-10 rounded-lg overflow-hidden border border-[var(--ps-border)] bg-black/5 dark:bg-white/10 shrink-0 flex items-center justify-center">
                           {track.art && !failedArtIds[track.id] ? (
                             <img
                               src={track.art}
@@ -2849,7 +3312,7 @@ export default function PopStudio() {
                             />
                           ) : (
                             <Disc3
-                              className="w-5 h-5 text-[var(--ps-muted)]/65"
+                              className="w-4 h-4 text-[var(--ps-muted)]/65"
                               aria-hidden="true"
                             />
                           )}
@@ -2871,7 +3334,7 @@ export default function PopStudio() {
                         </div>
 
                         <div
-                          className="flex items-center gap-1 shrink-0"
+                          className="flex items-center gap-0.5 shrink-0"
                           onPointerDown={(e) => e.stopPropagation()}
                         >
                           <button
@@ -2879,9 +3342,9 @@ export default function PopStudio() {
                             disabled={idx === 0}
                             onClick={() => handleMoveStagedTrack(idx, -1)}
                             aria-label={`Move ${track.title} up`}
-                            className="p-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[var(--ps-ink)] hover:bg-white/40 disabled:opacity-30 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                            className="p-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[var(--ps-ink)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
                           >
-                            <ArrowUp className="w-4 h-4" aria-hidden="true" />
+                            <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
 
                           <button
@@ -2889,9 +3352,9 @@ export default function PopStudio() {
                             disabled={idx === tracks.length - 1}
                             onClick={() => handleMoveStagedTrack(idx, 1)}
                             aria-label={`Move ${track.title} down`}
-                            className="p-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[var(--ps-ink)] hover:bg-white/40 disabled:opacity-30 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                            className="p-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[var(--ps-ink)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
                           >
-                            <ArrowDown className="w-4 h-4" aria-hidden="true" />
+                            <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
 
                           {tracks.length > 1 && (
@@ -2899,9 +3362,9 @@ export default function PopStudio() {
                               type="button"
                               onClick={() => handleRemoveStagedTrack(idx)}
                               aria-label={`Remove ${track.title}`}
-                              className="p-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[#9D174D] hover:bg-[#FFE4EE]/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                              className="p-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[#FA2D48] hover:bg-[#FA2D48]/10 transition-colors"
                             >
-                              <X className="w-4 h-4" aria-hidden="true" />
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           )}
                         </div>
@@ -2914,340 +3377,153 @@ export default function PopStudio() {
           ) : (
             <motion.div
               key="listening-booth"
-              initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={prefersReducedMotion ? undefined : { opacity: 0, y: -10 }}
-              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-              className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start"
+              exit={prefersReducedMotion ? undefined : { opacity: 0, y: -8 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch"
             >
-              {/* Hero Turntable Column */}
+              {/* Left Stage: Now Playing Apple Music Player */}
               <section
                 aria-label="Now playing"
-                className="lg:col-span-7 liquid-glass-surface rounded-3xl p-6 sm:p-8 flex flex-col items-center text-center overflow-hidden"
+                className="lg:col-span-7 liquid-glass-surface rounded-2xl p-5 sm:p-8 flex flex-col items-center justify-between text-center overflow-hidden"
               >
-                {/* Retro Segmented Frequency Equalizer Canvas */}
-                <RetroEqualizerCanvas
-                  audioElement={audioRef.current}
-                  phase={phase}
-                  isPlaying={isPlaying}
-                  activeHostSlot={activeHostSlot}
-                  activeHostName={activeHostName}
-                  trackId={currentTrack?.id ?? null}
-                  genre={currentTrack?.genre ?? ""}
-                  reducedMotion={Boolean(prefersReducedMotion)}
-                  palette={albumPalette}
-                />
-
-                {/* Turntable Sleeve + Peeking Spinning Vinyl + Soundwave Pulse + Tonearm */}
-                <div className="relative w-full max-w-[430px] h-[248px] sm:h-[300px] mb-6 flex items-center justify-center">
-                  {/* Soft Album-Matched Ambient Aura Glow */}
-                  <motion.div
-                    aria-hidden="true"
-                    className="absolute inset-4 rounded-full blur-3xl pointer-events-none"
-                    animate={{
-                      backgroundColor: glowColor,
-                      opacity: isPlaying ? 0.95 : 0.48,
-                      scale: isRecordSpinning ? [1, 1.07, 1] : 1,
-                    }}
-                    transition={{
-                      scale: isRecordSpinning
-                        ? { duration: 3.4, repeat: Infinity, ease: "easeInOut" }
-                        : { duration: 0.4 },
-                      backgroundColor: {
-                        duration: prefersReducedMotion ? 0 : 0.65,
-                      },
-                      opacity: { duration: prefersReducedMotion ? 0 : 0.45 },
-                    }}
+                {/* Deck Switcher & Interactive Deck Visual */}
+                <div className="w-full flex flex-col items-center">
+                  <PlayerDeckStage
+                    deckMode={studioSettings.deckMode}
+                    onChangeDeckMode={handleChangeDeckMode}
+                    vinylColorMode={studioSettings.vinylColorMode}
+                    discInfo={currentTrack ? discInfoByTrackId[currentTrack.id] ?? null : null}
+                    currentTrack={currentTrack}
+                    tracks={tracks}
+                    currentIndex={currentIndex}
+                    hasArt={hasArt}
+                    failedArtIds={failedArtIds}
+                    onArtError={(trackId) =>
+                      setFailedArtIds((prev) => ({
+                        ...prev,
+                        [trackId]: true,
+                      }))
+                    }
+                    palette={effectivePalette}
+                    glowColor={glowColor}
+                    isPlaying={isPlaying}
+                    isRecordSpinning={isRecordSpinning}
+                    isDiscPulledOut={isDiscPulledOut}
+                    phase={phase}
+                    stationName={effectiveShowName}
+                    stationFrequency={studioSettings.stationFrequency}
+                    stationTagline={studioSettings.stationTagline}
+                    hosts={hosts}
+                    hostFormat={studioSettings.hostFormat}
+                    activeHostSlot={activeHostSlot}
+                    activeHostName={activeHostName}
+                    turns={turns}
+                    currentTime={currentTime}
+                    duration={duration}
+                    progressPercent={progressPercent}
+                    prefersReducedMotion={Boolean(prefersReducedMotion)}
+                    onTogglePlayPause={() => void handleTogglePlayPause()}
+                    onSkip={handleSkip}
+                    onJumpToTrack={handleJumpToTrack}
+                    onSeek={handleSeek}
                   />
-
-                  <div className="relative flex items-center justify-center w-[290px] sm:w-[366px] h-[220px] sm:h-[272px]">
-                    {/* Peeking 12-inch Vinyl Disc on Machined Strobe Platter */}
-                    <motion.div
-                      aria-hidden="true"
-                      className="absolute right-0 sm:right-2 w-[206px] h-[206px] sm:w-[254px] sm:h-[254px] flex items-center justify-center"
-                      animate={{
-                        x: isDiscPulledOut ? 14 : -48,
-                      }}
-                      transition={{
-                        type: "spring",
-                        stiffness: 170,
-                        damping: 24,
-                        duration: prefersReducedMotion ? 0 : undefined,
-                      }}
-                    >
-                      {/* Brushed Aluminum Strobe Platter Rim */}
-                      <div className="absolute -inset-1 rounded-full turntable-platter-rim opacity-90 border border-white/75 shadow-md" />
-
-                      {/* Spinning 33 1/3 RPM Pressed Vinyl Record */}
-                      <div
-                        className={`relative w-full h-full rounded-full vinyl-disc-realistic vinyl-rotor flex items-center justify-center ${
-                          isRecordSpinning ? "" : "is-paused"
-                        }`}
-                      >
-                        {/* Pressed Paper Center Label with Album Art */}
-                        <div className="w-[78px] h-[78px] sm:w-[96px] sm:h-[96px] rounded-full border-[3px] border-white/85 overflow-hidden bg-gradient-to-br from-[var(--ps-accent)] via-[var(--ps-accent-2)] to-[var(--ps-progress-to)] flex items-center justify-center relative shadow-[inset_0_0_0_1px_rgba(33,25,48,0.25)]">
-                          {hasArt && currentTrack?.art && (
-                            <img
-                              src={currentTrack.art}
-                              alt=""
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
-                          )}
-                          <div className="absolute inset-0 rounded-full ring-1 ring-inset ring-black/15 pointer-events-none" />
-                          {/* Label Inner Groove Ring */}
-                          <div className="absolute w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/60 bg-white/25 pointer-events-none" />
-                          {/* Brushed Chrome Center Spindle */}
-                          <div className="absolute w-3.5 h-3.5 rounded-full bg-gradient-to-br from-[#FFFFFF] via-[#D8CEE8] to-[#8C7CA8] border border-[#43345D]/40 shadow-sm" />
-                        </div>
-                      </div>
-
-                      {/* Stationary Anisotropic Light Sheen Overlay */}
-                      <div className="pointer-events-none absolute inset-0 rounded-full vinyl-specular-overlay" />
-                    </motion.div>
-
-                    {/* Realistic Brushed S-Curve Tonearm */}
-                    <motion.div
-                      aria-hidden="true"
-                      className="hidden sm:block absolute -top-2 -right-3 w-28 h-48 pointer-events-none z-20"
-                      style={{ transformOrigin: "82px 20px" }}
-                      animate={{
-                        rotate: isRecordSpinning ? 25 : 2,
-                      }}
-                      transition={{
-                        type: "spring",
-                        stiffness: 120,
-                        damping: 20,
-                        duration: prefersReducedMotion ? 0 : undefined,
-                      }}
-                    >
-                      <svg
-                        viewBox="0 0 112 192"
-                        fill="none"
-                        className="w-full h-full drop-shadow-[0_6px_10px_rgba(18,12,28,0.34)]"
-                      >
-                        <defs>
-                          <linearGradient id="tonearmMetal" x1="0" y1="0" x2="1" y2="1">
-                            <stop offset="0%" stopColor="#FFFFFF" />
-                            <stop offset="50%" stopColor="#D6CEE6" />
-                            <stop offset="100%" stopColor="#8A7BA6" />
-                          </linearGradient>
-                        </defs>
-                        {/* Gimbal Base & Counterweight */}
-                        <rect
-                          x="74"
-                          y="3"
-                          width="16"
-                          height="10"
-                          rx="2.5"
-                          fill="#6E5F8A"
-                          stroke="#4B3E63"
-                          strokeWidth="1"
-                        />
-                        <circle
-                          cx="82"
-                          cy="20"
-                          r="13"
-                          fill="#F8F5FD"
-                          stroke="#C8BCDF"
-                          strokeWidth="1.5"
-                        />
-                        <circle
-                          cx="82"
-                          cy="20"
-                          r="7"
-                          fill="url(#tonearmMetal)"
-                          stroke="#6C5E82"
-                          strokeWidth="1"
-                        />
-                        {/* S-Shaped Brushed Metal Arm */}
-                        <path
-                          d="M82 24 C81 68 86 94 74 118 C64 136 53 142 47 154"
-                          stroke="url(#tonearmMetal)"
-                          strokeWidth="4.2"
-                          strokeLinecap="round"
-                        />
-                        {/* Headshell + Finger Lift + Cartridge */}
-                        <path
-                          d="M44 156 L36 151"
-                          stroke="#8C7CA8"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                        />
-                        <rect
-                          x="36"
-                          y="150"
-                          width="14"
-                          height="24"
-                          rx="3"
-                          transform="rotate(28 43 162)"
-                          fill="var(--ps-accent)"
-                          stroke="#4D3E66"
-                          strokeWidth="1.4"
-                        />
-                        <rect
-                          x="38"
-                          y="167"
-                          width="6"
-                          height="6"
-                          rx="1"
-                          transform="rotate(28 41 170)"
-                          fill="#352A4B"
-                        />
-                        <circle cx="38" cy="173" r="2" fill="#EC4899" />
-                      </svg>
-                    </motion.div>
-
-                    {/* Square Album Sleeve */}
-                    <AnimatePresence mode="wait">
-                      <motion.div
-                        key={currentTrack?.id ?? "empty-sleeve"}
-                        initial={
-                          prefersReducedMotion
-                            ? false
-                            : { opacity: 0, x: -12, rotate: -1.5, scale: 0.96 }
-                        }
-                        animate={{ opacity: 1, x: 0, rotate: 0, scale: 1 }}
-                        exit={
-                          prefersReducedMotion
-                            ? undefined
-                            : { opacity: 0, x: 8, scale: 0.96 }
-                        }
-                        transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-                        className="relative z-10 mr-auto w-[212px] h-[212px] sm:w-[260px] sm:h-[260px] rounded-2xl overflow-hidden border border-white/65 bg-white/30 backdrop-blur-md shadow-[0_20px_44px_-8px_var(--ps-shadow)] flex items-center justify-center"
-                      >
-                        <div
-                          aria-hidden="true"
-                          className="absolute inset-y-0 left-0 w-2 bg-gradient-to-r from-white/50 to-transparent pointer-events-none z-10"
-                        />
-
-                        {hasArt && currentTrack?.art ? (
-                          <img
-                            src={currentTrack.art}
-                            alt={`${currentTrack.title} by ${currentTrack.artist} cover art`}
-                            referrerPolicy="no-referrer"
-                            onError={() => {
-                              if (currentTrack) {
-                                setFailedArtIds((prev) => ({
-                                  ...prev,
-                                  [currentTrack.id]: true,
-                                }));
-                              }
-                            }}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex flex-col items-center justify-center p-6 bg-gradient-to-br from-[var(--ps-accent)] via-[var(--ps-accent-2)] to-[var(--ps-progress-to)]">
-                            <Disc3
-                              className="w-14 h-14 text-[var(--ps-accent-ink)]/70 mb-3"
-                              aria-hidden="true"
-                            />
-                            <span className="font-display text-base sm:text-lg font-semibold text-[var(--ps-accent-ink)] line-clamp-2">
-                              {currentTrack?.title}
-                            </span>
-                            <span className="text-xs sm:text-sm text-[var(--ps-accent-ink)]/80 mt-1">
-                              {currentTrack?.artist}
-                            </span>
-                          </div>
-                        )}
-                      </motion.div>
-                    </AnimatePresence>
-                  </div>
                 </div>
 
-                {/* Track Title & Metadata */}
-                <div className="w-full max-w-lg">
+                {/* Track Info, Scrubber & Integrated Transport */}
+                <div className="w-full max-w-[440px] mt-1">
                   <AnimatePresence mode="wait">
                     <motion.div
                       key={`meta-${currentTrack?.id ?? "none"}`}
                       initial={
-                        prefersReducedMotion ? false : { opacity: 0, y: 6 }
+                        prefersReducedMotion ? false : { opacity: 0, y: 5 }
                       }
                       animate={{ opacity: 1, y: 0 }}
                       exit={
-                        prefersReducedMotion ? undefined : { opacity: 0, y: -6 }
+                        prefersReducedMotion ? undefined : { opacity: 0, y: -5 }
                       }
-                      transition={{ duration: 0.22, ease: "easeOut" }}
+                      transition={{ duration: 0.2, ease: "easeOut" }}
                     >
-                      <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--ps-ink)] [text-wrap:balance]">
-                        {currentTrack?.title ?? "POP Studio"}
+                      <h1 className="font-display text-2xl sm:text-[28px] font-semibold tracking-tight text-[var(--ps-ink)] leading-tight [text-wrap:balance]">
+                        {currentTrack?.title ?? effectiveShowName}
                       </h1>
 
                       {subtitleParts && (
-                        <p className="mt-1.5 text-sm sm:text-base text-[var(--ps-muted)]">
+                        <p className="mt-1 text-sm text-[var(--ps-muted)] truncate">
                           {subtitleParts}
                         </p>
                       )}
                     </motion.div>
                   </AnimatePresence>
 
-                  {/* Host Speaker Chips */}
+                  {/* Quiet Inline Host Indicator */}
                   <div
-                    className="mt-5 flex items-center justify-center gap-3"
-                    aria-label="Co-hosts"
+                    className="mt-3 flex items-center justify-center gap-4 text-xs"
+                    aria-label="Studio hosts"
                   >
-                    <motion.div
-                      animate={
-                        activeHostSlot === "A" && !prefersReducedMotion
-                          ? { scale: 1.04 }
-                          : { scale: 1 }
-                      }
-                      transition={{ duration: 0.2 }}
+                    <div
                       className={
                         activeHostSlot === "A"
-                          ? "inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg border border-amber-200/85 bg-[#FFD6AD]/90 backdrop-blur-md text-[#472006] text-xs font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors duration-200"
-                          : "inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg liquid-glass-subtle text-[var(--ps-muted)] text-xs font-medium transition-colors duration-200"
+                          ? "inline-flex items-center gap-1.5 font-semibold text-[var(--ps-ink)]"
+                          : "inline-flex items-center gap-1.5 font-medium text-[var(--ps-muted)]"
                       }
                     >
+                      <span
+                        aria-hidden="true"
+                        className={
+                          activeHostSlot === "A"
+                            ? "w-1.5 h-1.5 rounded-full bg-amber-500"
+                            : "w-1.5 h-1.5 rounded-full bg-current opacity-25"
+                        }
+                      />
                       <span>{hostA.name}</span>
                       {activeHostSlot === "A" && (
-                        <>
-                          <VoiceBars
-                            colorClass="bg-[#B45309]"
-                            reducedMotion={prefersReducedMotion}
-                          />
-                          <span className="text-[11px]">Speaking</span>
-                        </>
+                        <VoiceBars
+                          colorClass="bg-amber-500"
+                          reducedMotion={prefersReducedMotion}
+                        />
                       )}
-                    </motion.div>
+                    </div>
 
-                    <motion.div
-                      animate={
-                        activeHostSlot === "B" && !prefersReducedMotion
-                          ? { scale: 1.04 }
-                          : { scale: 1 }
-                      }
-                      transition={{ duration: 0.2 }}
-                      className={
-                        activeHostSlot === "B"
-                          ? "inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg border border-emerald-200/85 bg-[#BDF7E2]/90 backdrop-blur-md text-[#063A2B] text-xs font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors duration-200"
-                          : "inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg liquid-glass-subtle text-[var(--ps-muted)] text-xs font-medium transition-colors duration-200"
-                      }
-                    >
-                      <span>{hostB.name}</span>
-                      {activeHostSlot === "B" && (
-                        <>
+                    {studioSettings.hostFormat === "duo" && (
+                      <div
+                        className={
+                          activeHostSlot === "B"
+                            ? "inline-flex items-center gap-1.5 font-semibold text-[var(--ps-ink)]"
+                            : "inline-flex items-center gap-1.5 font-medium text-[var(--ps-muted)]"
+                        }
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={
+                            activeHostSlot === "B"
+                              ? "w-1.5 h-1.5 rounded-full bg-teal-500"
+                              : "w-1.5 h-1.5 rounded-full bg-current opacity-25"
+                          }
+                        />
+                        <span>{hostB.name}</span>
+                        {activeHostSlot === "B" && (
                           <VoiceBars
-                            colorClass="bg-[#0F766E]"
+                            colorClass="bg-teal-500"
                             reducedMotion={prefersReducedMotion}
                           />
-                          <span className="text-[11px]">Speaking</span>
-                        </>
-                      )}
-                    </motion.div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Progress Bar */}
-                  <div className="mt-6 w-full">
-                    <div className="relative h-5 flex items-center">
-                      <div className="w-full h-2.5 rounded-full bg-white/30 border border-white/50 backdrop-blur-sm overflow-hidden shadow-[inset_0_1px_2px_rgba(12,8,22,0.14)]">
+                  {/* Apple Music Scrubber */}
+                  <div className="mt-4 w-full">
+                    <div className="group relative h-5 flex items-center">
+                      <div className="w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-black/[0.08] dark:bg-white/[0.14] overflow-hidden">
                         <div
                           className={
                             activeHostSlot === "A"
-                              ? "h-full bg-[#F5A86E] transition-[width] duration-150"
+                              ? "h-full bg-amber-500 transition-[width] duration-150"
                               : activeHostSlot === "B"
-                                ? "h-full bg-[#68D3B4] transition-[width] duration-150"
-                                : "h-full bg-[linear-gradient(90deg,var(--ps-progress-from),var(--ps-progress-via),var(--ps-progress-to))] transition-[width] duration-150"
+                                ? "h-full bg-teal-500 transition-[width] duration-150"
+                                : "h-full bg-[var(--ps-accent)] transition-[width] duration-150"
                           }
                           style={{ width: `${progressPercent}%` }}
                         />
@@ -3266,86 +3542,208 @@ export default function PopStudio() {
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between text-xs font-mono tabular-nums text-[var(--ps-muted)] mt-1">
+                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[var(--ps-muted)] mt-0.5">
                       <span>{formatTime(currentTime)}</span>
                       <span>{formatTime(duration)}</span>
                     </div>
                   </div>
 
-                  {/* Animated Status Line + Replay CTA when broadcast completes */}
-                  <div className="mt-3 min-h-[24px] flex flex-wrap items-center justify-center gap-2.5">
-                    {isRecordSpinning && (
-                      <VoiceBars
-                        colorClass="bg-[var(--ps-accent)]"
-                        reducedMotion={prefersReducedMotion}
-                      />
-                    )}
+                  {/* Centered Transport Controls Directly Under Scrubber */}
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={fadeEnabled}
+                      aria-label={
+                        fadeEnabled
+                          ? "Smooth fade enabled"
+                          : "Smooth fade disabled"
+                      }
+                      onClick={() => {
+                        vinylSfx.playSoftSwitch();
+                        setFadeEnabled((prev) => !prev);
+                      }}
+                      className={
+                        fadeEnabled
+                          ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--ps-accent)]/12 text-xs font-semibold text-[var(--ps-accent)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          : "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                      }
+                    >
+                      <AudioLines className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Fade</span>
+                    </button>
+
+                    <div className="flex items-center gap-4 sm:gap-5">
+                      <motion.button
+                        type="button"
+                        whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+                        disabled={tracks.length === 0}
+                        onClick={handlePreviousTrack}
+                        aria-label="Previous track"
+                        className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--ps-ink)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] disabled:opacity-35 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                      >
+                        <SkipBack className="w-5 h-5 fill-current" aria-hidden="true" />
+                      </motion.button>
+
+                      <motion.button
+                        type="button"
+                        whileTap={prefersReducedMotion ? undefined : { scale: 0.93 }}
+                        disabled={tracks.length === 0 || phase === "loading-break"}
+                        onClick={handleTogglePlayPause}
+                        aria-label={isPlaying ? "Pause playback" : "Play playback"}
+                        className="w-14 h-14 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed transition-colors shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] focus-visible:ring-offset-2"
+                      >
+                        {isPlaying ? (
+                          <Pause className="w-6 h-6 fill-current" aria-hidden="true" />
+                        ) : (
+                          <Play
+                            className="w-6 h-6 fill-current translate-x-0.5"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </motion.button>
+
+                      <motion.button
+                        type="button"
+                        whileTap={prefersReducedMotion ? undefined : { scale: 0.92 }}
+                        disabled={tracks.length === 0}
+                        onClick={handleSkip}
+                        aria-label="Skip forward"
+                        className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--ps-ink)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] disabled:opacity-35 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                      >
+                        <SkipForward className="w-5 h-5 fill-current" aria-hidden="true" />
+                      </motion.button>
+                    </div>
+
+                    <button
+                      type="button"
+                      aria-pressed={sfxEnabled}
+                      aria-label={
+                        sfxEnabled
+                          ? "Vinyl sound effects enabled"
+                          : "Vinyl sound effects muted"
+                      }
+                      onClick={() => {
+                        const next = !sfxEnabled;
+                        setSfxEnabled(next);
+                        vinylSfx.setEnabled(next);
+                        if (next) vinylSfx.playSoftSwitch();
+                      }}
+                      className={
+                        sfxEnabled
+                          ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--ps-accent)]/12 text-xs font-semibold text-[var(--ps-accent)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                          : "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                      }
+                    >
+                      {sfxEnabled ? (
+                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span className="hidden sm:inline">SFX</span>
+                    </button>
+                  </div>
+
+                  {/* Status Line & Completion Actions */}
+                  <div className="mt-3 min-h-[22px] flex flex-wrap items-center justify-center gap-2.5">
                     <AnimatePresence mode="wait">
                       <motion.p
                         key={notice ?? statusLine}
                         initial={
-                          prefersReducedMotion ? false : { opacity: 0, y: 4 }
+                          prefersReducedMotion ? false : { opacity: 0, y: 3 }
                         }
                         animate={{ opacity: 1, y: 0 }}
                         exit={
-                          prefersReducedMotion ? undefined : { opacity: 0, y: -4 }
+                          prefersReducedMotion ? undefined : { opacity: 0, y: -3 }
                         }
-                        transition={{ duration: 0.18 }}
+                        transition={{ duration: 0.16 }}
                         aria-live="polite"
-                        className="text-sm font-medium text-[var(--ps-muted)]"
+                        className="text-xs font-medium text-[var(--ps-muted)]"
                       >
                         {notice ?? statusLine}
                       </motion.p>
                     </AnimatePresence>
                     {showCompleted && phase === "idle" && (
-                      <button
-                        type="button"
-                        onClick={() => void handleLaunchRadioFromCrate()}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] border border-[var(--ps-accent-border)] text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Replay show</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleLaunchRadioFromCrate()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold transition-colors"
+                        >
+                          <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                          <span>Replay</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            vinylSfx.playSoftSwitch();
+                            snapshotActiveRecordedSegment(false);
+                            setIsExportModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] transition-colors"
+                        >
+                          <Download className="w-3 h-3" aria-hidden="true" />
+                          <span>Export Mix</span>
+                        </button>
+                      </div>
                     )}
+                  </div>
+
+                  {/* Compact Audio Spectrum Meter */}
+                  <div className="mt-4">
+                    <RetroEqualizerCanvas
+                      audioElement={audioRef.current}
+                      phase={phase}
+                      isPlaying={isPlaying}
+                      activeHostSlot={activeHostSlot}
+                      activeHostName={activeHostName}
+                      trackId={currentTrack?.id ?? null}
+                      genre={currentTrack?.genre ?? ""}
+                      reducedMotion={Boolean(prefersReducedMotion)}
+                      palette={effectivePalette}
+                      styleMode={studioSettings.eqStyle}
+                    />
                   </div>
                 </div>
               </section>
 
-              {/* Right Booth Column: Liner Notes Transcript + Up Next Crate */}
-              <div className="lg:col-span-5 flex flex-col gap-6">
-                {/* Transcript Panel */}
+              {/* Right Column: Unified Apple Music Sidebar (Liner Notes + Up Next) */}
+              <aside
+                aria-label="Liner notes and upcoming queue"
+                className="lg:col-span-5 liquid-glass-surface rounded-2xl flex flex-col overflow-hidden"
+              >
+                {/* Liner Notes & Host Transcript */}
                 <section
                   aria-label="Host transcript"
-                  className="liquid-glass-surface rounded-3xl p-5 sm:p-6 flex flex-col"
+                  className="p-5 flex flex-col flex-1 min-h-[240px]"
                 >
-                  <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/30">
-                    <h2 className="font-display text-base font-semibold text-[var(--ps-ink)] shrink-0">
-                      Liner Notes &amp; Banter
-                    </h2>
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-xs text-[var(--ps-muted)] truncate">
+                  <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--ps-border)]">
+                    <div className="min-w-0">
+                      <h2 className="font-display text-sm font-semibold text-[var(--ps-ink)]">
+                        Liner Notes
+                      </h2>
+                      <p className="text-[11px] text-[var(--ps-muted)] truncate">
                         {breakKind === "intro" && turns.length > 0
-                          ? `Show Intro · ${showName}`
+                          ? `Show Intro · ${effectiveShowName}`
                           : breakKind === "outro" && turns.length > 0
-                            ? `Show Outro · ${showName}`
+                            ? `Show Outro · ${effectiveShowName}`
                             : isDeepDive
-                              ? `Deep Dive · ${showName}`
-                              : showName}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          vinylSfx.playSoftSwitch();
-                          setIsHostModalOpen(true);
-                        }}
-                        className="px-2 py-1 rounded-lg liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
-                      >
-                        Change hosts
-                      </button>
+                              ? `Deep Dive · ${effectiveShowName}`
+                              : effectiveShowName}
+                      </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        vinylSfx.playSoftSwitch();
+                        setIsHostModalOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                    >
+                      Hosts
+                    </button>
                   </div>
 
-                  <div className="mt-4 max-h-60 overflow-y-auto studio-scroll space-y-3.5 pr-1">
+                  <div className="mt-3.5 max-h-[250px] overflow-y-auto studio-scroll space-y-3 pr-1">
                     {ttsNotice && (
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs rounded-xl liquid-glass-subtle px-3 py-2 text-[var(--ps-muted)]">
                         <span>{ttsNotice}</span>
@@ -3370,20 +3768,26 @@ export default function PopStudio() {
                     )}
 
                     {phase === "loading-break" ? (
-                      <div className="py-8 text-center text-sm text-[var(--ps-muted)]">
+                      <div className="py-8 text-center text-xs sm:text-sm text-[var(--ps-muted)]">
                         {breakKind === "intro"
                           ? pauseStage === "post"
                             ? "Dropping the needle on the opening track…"
-                            : `Cueing the POP Studio intro… ${hostA.name} and ${hostB.name} are stepping up to the mic.`
+                            : studioSettings.hostFormat === "solo"
+                              ? `Cueing the ${effectiveShowName} intro… ${hostA.name} is stepping up to the mic.`
+                              : `Cueing the ${effectiveShowName} intro… ${hostA.name} and ${hostB.name} are stepping up to the mic.`
                           : breakKind === "outro"
                             ? pauseStage === "post"
-                              ? "Lifting the tonearm and fading out POP Studio…"
+                              ? `Lifting the tonearm and fading out ${effectiveShowName}…`
                               : "Wrapping up tonight's session for the Show Outro…"
                             : pauseStage === "pre"
-                              ? `Pausing 2 seconds before ${hostA.name} and ${hostB.name} jump on air…`
+                              ? studioSettings.hostFormat === "solo"
+                                ? `Cueing ${hostA.name} to the mic…`
+                                : `Cueing ${hostA.name} and ${hostB.name} to the mic…`
                               : pauseStage === "post"
-                                ? "Pausing 2 seconds before dropping the needle…"
-                                : `${hostA.name} and ${hostB.name} are flipping through the sleeve notes…`}
+                                ? "Dropping the needle next…"
+                                : studioSettings.hostFormat === "solo"
+                                  ? `${hostA.name} is checking the liner notes…`
+                                  : `${hostA.name} and ${hostB.name} are checking the liner notes…`}
                       </div>
                     ) : turns.length > 0 ? (
                       <>
@@ -3401,29 +3805,26 @@ export default function PopStudio() {
                                 opacity: isTurnActive
                                   ? 1
                                   : phase === "playing-break"
-                                    ? 0.48
-                                    : 0.88,
-                                x:
-                                  isTurnActive && !prefersReducedMotion
-                                    ? 5
-                                    : 0,
+                                    ? 0.45
+                                    : 0.9,
                               }}
-                              transition={{ duration: 0.2 }}
+                              transition={{ duration: 0.18 }}
+                              className="text-sm leading-relaxed"
                             >
                               <span
                                 className={
                                   slot === "A"
-                                    ? albumPalette.isDarkAmbient
-                                      ? "text-xs font-semibold text-[#FCD39D] mr-2"
-                                      : "text-xs font-semibold text-[#B45309] mr-2"
-                                    : albumPalette.isDarkAmbient
-                                      ? "text-xs font-semibold text-[#7CEAD0] mr-2"
-                                      : "text-xs font-semibold text-[#0F766E] mr-2"
+                                    ? effectivePalette.isDarkAmbient
+                                      ? "text-xs font-semibold text-amber-300 mr-2"
+                                      : "text-xs font-semibold text-amber-700 mr-2"
+                                    : effectivePalette.isDarkAmbient
+                                      ? "text-xs font-semibold text-teal-300 mr-2"
+                                      : "text-xs font-semibold text-teal-700 mr-2"
                                 }
                               >
                                 {turn.host}
                               </span>
-                              <span className="text-sm leading-relaxed text-[var(--ps-ink)]">
+                              <span className="text-[var(--ps-ink)]">
                                 {turn.text}
                               </span>
                             </motion.div>
@@ -3431,7 +3832,7 @@ export default function PopStudio() {
                         })}
 
                         {breakSources.length > 0 && (
-                          <div className="pt-2.5 border-t border-white/25 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ps-muted)]">
+                          <div className="pt-2.5 border-t border-[var(--ps-border)] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ps-muted)]">
                             <span>Sources:</span>
                             {breakSources.map((source) => (
                               <a
@@ -3439,7 +3840,7 @@ export default function PopStudio() {
                                 href={source.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="underline decoration-[var(--ps-accent)] underline-offset-2 hover:text-[var(--ps-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA] rounded-sm"
+                                className="underline decoration-[var(--ps-accent)] underline-offset-2 hover:text-[var(--ps-ink)] rounded-sm"
                               >
                                 {source.title}
                               </a>
@@ -3448,39 +3849,36 @@ export default function PopStudio() {
                         )}
                       </>
                     ) : (
-                      <div className="py-8 text-center text-sm text-[var(--ps-muted)]">
+                      <div className="py-8 text-center text-xs sm:text-sm text-[var(--ps-muted)]">
                         {banterMode === "chill"
-                          ? "Chill mode is active — pure vinyl, no interruptions."
-                          : "Host commentary appears here between records."}
+                          ? "Chill mode is active — uninterrupted music."
+                          : "Host notes and track commentary appear here between songs."}
                       </div>
                     )}
                   </div>
                 </section>
 
-                {/* Up Next Record Queue */}
+                {/* Hairline-Separated Up Next Queue */}
                 <section
                   aria-label="Up next"
-                  className="liquid-glass-surface rounded-3xl p-5 sm:p-6"
+                  className="border-t border-[var(--ps-border)] p-5 bg-black/[0.015] dark:bg-white/[0.02]"
                 >
-                  <div className="flex items-center justify-between gap-4 pb-3 border-b border-white/30">
-                    <h2 className="font-display text-base font-semibold text-[var(--ps-ink)]">
-                      Next in the Crate
+                  <div className="flex items-center justify-between gap-4 pb-2.5">
+                    <h2 className="font-display text-sm font-semibold text-[var(--ps-ink)]">
+                      Up Next
                     </h2>
 
-                    <span className="inline-flex items-center gap-1.5 text-xs font-mono tabular-nums text-[var(--ps-muted)]">
-                      <ListMusic className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>
-                        {currentIndex + 1} / {tracks.length}
-                      </span>
+                    <span className="text-xs font-mono tabular-nums text-[var(--ps-muted)]">
+                      {currentIndex + 1} / {tracks.length}
                     </span>
                   </div>
 
                   {upNextTracks.length === 0 ? (
-                    <p className="py-6 text-center text-sm text-[var(--ps-muted)]">
-                      Final record on Side B.
+                    <p className="py-5 text-center text-xs text-[var(--ps-muted)]">
+                      Final track of the show.
                     </p>
                   ) : (
-                    <ul className="mt-3 divide-y divide-white/25">
+                    <ul className="max-h-[250px] overflow-y-auto studio-scroll divide-y divide-[var(--ps-border)]">
                       {upNextTracks.map(({ track, idx }) => {
                         const playable = Boolean(track.preview);
                         return (
@@ -3497,41 +3895,35 @@ export default function PopStudio() {
                               type="button"
                               disabled={!playable}
                               onClick={() => handleJumpToTrack(idx)}
-                              className="group w-full py-2.5 px-2 -mx-2 rounded-xl flex items-center gap-3 text-left hover:bg-white/18 disabled:opacity-45 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                              className="group w-full py-2 px-1.5 -mx-1.5 rounded-lg flex items-center gap-3 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06] disabled:opacity-45 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                             >
-                              <div className="relative w-12 h-10 shrink-0 flex items-center">
-                                <span
-                                  aria-hidden="true"
-                                  className="absolute right-0 w-9 h-9 rounded-full vinyl-grooves-pastel border border-white/55 transition-transform duration-200 group-hover:translate-x-1.5"
-                                />
-                                <div className="relative z-10 w-10 h-10 rounded-lg overflow-hidden border border-white/65 bg-white/35 flex items-center justify-center">
-                                  {track.art && !failedArtIds[track.id] ? (
-                                    <img
-                                      src={track.art}
-                                      alt={`${track.title} cover`}
-                                      referrerPolicy="no-referrer"
-                                      onError={() =>
-                                        setFailedArtIds((prev) => ({
-                                          ...prev,
-                                          [track.id]: true,
-                                        }))
-                                      }
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <Disc3
-                                      className="w-5 h-5 text-[var(--ps-muted)]/70"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </div>
+                              <div className="w-9 h-9 rounded-md overflow-hidden border border-[var(--ps-border)] bg-black/5 dark:bg-white/10 shrink-0 flex items-center justify-center">
+                                {track.art && !failedArtIds[track.id] ? (
+                                  <img
+                                    src={track.art}
+                                    alt={`${track.title} cover`}
+                                    referrerPolicy="no-referrer"
+                                    onError={() =>
+                                      setFailedArtIds((prev) => ({
+                                        ...prev,
+                                        [track.id]: true,
+                                      }))
+                                    }
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <Disc3
+                                    className="w-4 h-4 text-[var(--ps-muted)]/65"
+                                    aria-hidden="true"
+                                  />
+                                )}
                               </div>
 
                               <div className="min-w-0 flex-1">
-                                <p className="text-sm font-medium text-[var(--ps-ink)] truncate transition-colors">
+                                <p className="text-xs sm:text-sm font-medium text-[var(--ps-ink)] truncate">
                                   {track.title}
                                 </p>
-                                <p className="text-xs text-[var(--ps-muted)] truncate">
+                                <p className="text-[11px] sm:text-xs text-[var(--ps-muted)] truncate">
                                   {track.artist}
                                   {!playable ? " · No preview" : ""}
                                 </p>
@@ -3543,118 +3935,151 @@ export default function PopStudio() {
                     </ul>
                   )}
                 </section>
-              </div>
+              </aside>
             </motion.div>
           )}
         </AnimatePresence>
       </main>
 
-      {/* Fixed Liquid Glass Bottom Transport Bar */}
-      <footer className="fixed bottom-0 inset-x-0 z-30 border-t liquid-glass-bar">
-        <div className="max-w-[1200px] mx-auto px-3 sm:px-8 h-16 sm:h-20 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            <motion.button
-              type="button"
-              whileTap={prefersReducedMotion ? undefined : { scale: 0.93 }}
-              disabled={
-                studioView !== "booth" ||
-                tracks.length === 0 ||
-                phase === "loading-break"
-              }
-              onClick={handleTogglePlayPause}
-              aria-label={isPlaying ? "Pause playback" : "Play playback"}
-              className="w-11 h-11 rounded-full bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] border border-[var(--ps-accent-border)] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_8px_18px_-6px_var(--ps-shadow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
-            >
-              {isPlaying ? (
-                <Pause className="w-5 h-5 fill-current" aria-hidden="true" />
-              ) : (
-                <Play
-                  className="w-5 h-5 fill-current translate-x-0.5"
-                  aria-hidden="true"
-                />
-              )}
-            </motion.button>
+      {/* Lightweight Bottom Studio Bar (Banter Frequency, Recording, Mix Export) */}
+      {studioView !== "input" && tracks.length > 0 && (
+        <footer className="fixed bottom-0 inset-x-0 z-30 border-t liquid-glass-bar">
+          <div className="max-w-[1160px] mx-auto px-4 sm:px-8 h-14 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="hidden md:inline text-xs font-medium text-[var(--ps-muted)] shrink-0">
+                Banter
+              </span>
+              <div
+                role="radiogroup"
+                aria-label="Host banter frequency"
+                className="flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.08] border border-[var(--ps-border)] overflow-x-auto"
+              >
+                {(
+                  [
+                    { value: "every", label: "Every song" },
+                    { value: "three", label: "Every 3" },
+                    { value: "chill", label: "Chill" },
+                  ] as const
+                ).map((option) => {
+                  const selected = banterMode === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => {
+                        vinylSfx.playSoftSwitch();
+                        setBanterMode(option.value);
+                      }}
+                      className={
+                        selected
+                          ? "px-2.5 py-1 rounded-md liquid-glass-control text-[var(--ps-ink)] text-xs font-semibold whitespace-nowrap shrink-0"
+                          : "px-2.5 py-1 rounded-md text-[var(--ps-muted)] hover:text-[var(--ps-ink)] text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                      }
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-            <motion.button
-              type="button"
-              whileTap={prefersReducedMotion ? undefined : { scale: 0.95 }}
-              disabled={studioView !== "booth" || tracks.length === 0}
-              onClick={handleSkip}
-              aria-label="Skip forward"
-              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl liquid-glass-control text-xs sm:text-sm font-medium text-[var(--ps-ink)] disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
-            >
-              <SkipForward className="w-4 h-4" aria-hidden="true" />
-              <span className="hidden sm:inline">Skip</span>
-            </motion.button>
-
-            <motion.button
-              type="button"
-              whileTap={prefersReducedMotion ? undefined : { scale: 0.95 }}
-              aria-pressed={fadeEnabled}
-              aria-label={
-                fadeEnabled
-                  ? "Slow fade in and out enabled"
-                  : "Slow fade in and out disabled"
-              }
-              onClick={() => {
-                vinylSfx.playSoftSwitch();
-                setFadeEnabled((prev) => !prev);
-              }}
-              className={
-                fadeEnabled
-                  ? albumPalette.isDarkAmbient
-                    ? "inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-emerald-400/25 backdrop-blur-md border border-emerald-200/60 text-xs sm:text-sm font-semibold text-emerald-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.35)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5EEAD4]"
-                    : "inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-[#D8FAEE]/80 backdrop-blur-md border border-white/85 text-xs sm:text-sm font-semibold text-[#115E49] shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5EEAD4]"
-                  : "inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl liquid-glass-subtle text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5EEAD4]"
-              }
-            >
-              <AudioLines className="w-4 h-4" aria-hidden="true" />
-              <span className="hidden md:inline">Smooth fade</span>
-            </motion.button>
-          </div>
-
-          <div
-            role="radiogroup"
-            aria-label="Host banter frequency"
-            className="flex items-center p-1 rounded-xl liquid-glass-subtle overflow-x-auto"
-          >
-            {(
-              [
-                { value: "every", label: "Every song" },
-                { value: "three", label: "Every 3 songs" },
-                { value: "chill", label: "Chill mode" },
-              ] as const
-            ).map((option) => {
-              const selected = banterMode === option.value;
-              return (
+            <div className="flex items-center gap-2 shrink-0">
+              {studioView === "booth" && (
                 <button
-                  key={option.value}
                   type="button"
-                  role="radio"
-                  aria-checked={selected}
+                  aria-pressed={isRecordingMix}
+                  aria-label={
+                    isRecordingMix
+                      ? "Session mix recording active, click to pause"
+                      : "Session mix recording paused, click to resume"
+                  }
                   onClick={() => {
                     vinylSfx.playSoftSwitch();
-                    setBanterMode(option.value);
+                    handleToggleRecordingMix();
                   }}
                   className={
-                    selected
-                      ? "px-2.5 sm:px-3 py-1.5 rounded-lg liquid-glass-control text-[var(--ps-ink)] text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
-                      : "px-2.5 sm:px-3 py-1.5 rounded-lg text-[var(--ps-muted)] hover:text-[var(--ps-ink)] text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A78BFA]"
+                    isRecordingMix
+                      ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                      : "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0"
                   }
                 >
-                  {option.label}
+                  <span
+                    aria-hidden="true"
+                    className={
+                      isRecordingMix
+                        ? "w-2 h-2 rounded-full bg-[#FA2D48]"
+                        : "w-2 h-2 rounded-full bg-current opacity-35"
+                    }
+                  />
+                  <span>{isRecordingMix ? "Rec" : "Paused"}</span>
                 </button>
-              );
-            })}
+              )}
+
+              {tracks.some((t) => Boolean(t.preview)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    vinylSfx.playSoftSwitch();
+                    snapshotActiveRecordedSegment(false);
+                    setIsExportModalOpen(true);
+                  }}
+                  aria-label="Export radio show audio mix"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--ps-accent)] hover:bg-[var(--ps-accent-hover)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Export Mix</span>
+                  {recordedSegments.some((s) => Boolean(s.audioUrl)) && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px] font-mono tabular-nums leading-none">
+                      {recordedSegments.filter((s) => Boolean(s.audioUrl)).length}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      )}
 
       <HostSelectorModal
         open={isHostModalOpen}
         hosts={hosts}
+        hostFormat={studioSettings.hostFormat}
+        stationName={effectiveShowName}
         onClose={() => setIsHostModalOpen(false)}
         onApply={handleApplyHosts}
+      />
+
+      <StudioCustomizerModal
+        open={isCustomizerOpen}
+        settings={studioSettings}
+        playlistName={showName}
+        onClose={() => setIsCustomizerOpen(false)}
+        onApply={handleApplyStudioSettings}
+        onOpenHostModal={() => {
+          setIsCustomizerOpen(false);
+          setIsHostModalOpen(true);
+        }}
+      />
+
+      <ExportMixModal
+        open={isExportModalOpen}
+        showName={effectiveShowName}
+        segments={recordedSegments}
+        fullShowItems={fullShowItems}
+        showCompleted={showCompleted}
+        isRecording={isRecordingMix}
+        defaultIncludeSfx={sfxEnabled}
+        defaultIncludeFades={fadeEnabled}
+        fadeSeconds={studioSettings.fadeSeconds}
+        musicVolume={studioSettings.musicVolume}
+        voiceVolume={studioSettings.voiceVolume}
+        onPrepareSegments={prepareExportSegments}
+        onPrepareFullShowSegments={prepareFullShowSegments}
+        onClose={() => setIsExportModalOpen(false)}
+        onToggleRecording={handleToggleRecordingMix}
+        onClearRecording={clearRecordedMix}
       />
     </div>
   );

@@ -3,11 +3,21 @@ import type { Express, Request, Response } from "express";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { fetchAllowlistedPreviewAudio } from "./audioProxy.ts";
+import { lookupDiscArtMetadata } from "./discogs.ts";
 import { lookupPlaylist } from "./itunes.ts";
 import { generateBanterScript } from "./llm.ts";
 import { synthesizeBanterAudio } from "./tts.ts";
 import { sanitizeHostDuo } from "../src/lib/hosts.ts";
-import type { BreakKind, BreakResponse, HostDuo, Track } from "../src/types.ts";
+import type {
+  BanterLength,
+  BreakKind,
+  BreakResponse,
+  HostDuo,
+  HostFormat,
+  HostPersona,
+  Track,
+} from "../src/types.ts";
 
 export interface PopStudioServerOptions {
   port?: number;
@@ -154,11 +164,34 @@ export async function createPopStudioServer(
         showName?: string;
         trackCount?: number;
         hosts?: HostDuo;
+        hostFormat?: HostFormat;
+        banterLength?: BanterLength;
+        customVibe?: string;
+        stationFrequency?: string;
+        stationTagline?: string;
       };
       const prev = body?.prev ?? null;
       const next = body?.next ?? null;
       const deepDive = Boolean(body?.deepDive);
       const hosts = sanitizeHostDuo(body?.hosts);
+      const hostFormat: HostFormat =
+        body?.hostFormat === "solo" ? "solo" : "duo";
+      const banterLength: BanterLength =
+        body?.banterLength === "short" || body?.banterLength === "deep"
+          ? body.banterLength
+          : "balanced";
+      const customVibe =
+        typeof body?.customVibe === "string"
+          ? body.customVibe.trim().slice(0, 160)
+          : undefined;
+      const stationFrequency =
+        typeof body?.stationFrequency === "string"
+          ? body.stationFrequency.trim().slice(0, 16)
+          : undefined;
+      const stationTagline =
+        typeof body?.stationTagline === "string"
+          ? body.stationTagline.trim().slice(0, 64)
+          : undefined;
       const kind: BreakKind =
         body?.kind === "intro" || body?.kind === "outro" || body?.kind === "break"
           ? body.kind
@@ -191,12 +224,17 @@ export async function createPopStudioServer(
           showName,
           trackCount,
           hosts,
+          hostFormat,
+          banterLength,
+          customVibe,
+          stationFrequency,
+          stationTagline,
         });
         res.status(proxied.status).json(proxied.data);
         return;
       }
 
-      const hostSig = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].persona}`;
+      const hostSig = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].speed ?? 1}:${hosts[0].pitch ?? 1}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].speed ?? 1}:${hosts[1].pitch ?? 1}:${hosts[1].persona}|${hostFormat}|${banterLength}|${customVibe ?? ""}|${stationFrequency ?? ""}|${stationTagline ?? ""}`;
       const cacheKey = `${hostSig}|${kind}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${deepDive ? "deep" : "std"}`;
       const cached = breakCache.get(cacheKey);
       if (cached && cached.audio) {
@@ -209,11 +247,16 @@ export async function createPopStudioServer(
         showName,
         trackCount,
         hosts,
+        hostFormat,
+        banterLength,
+        customVibe,
+        stationFrequency,
+        stationTagline,
       });
 
       try {
         const { audio, mimeType, ttsNotice, ttsQuotaExceeded } =
-          await synthesizeBanterAudio(script.turns, hosts);
+          await synthesizeBanterAudio(script.turns, hosts, hostFormat === "solo");
         const payload: BreakResponse = {
           turns: script.turns,
           audio,
@@ -259,6 +302,73 @@ export async function createPopStudioServer(
       const message =
         error instanceof Error ? error.message : "Failed to generate host banter.";
       res.status(httpStatus).json({ error: message });
+    }
+  });
+
+  app.post("/api/voice-preview", async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        host?: Partial<HostPersona>;
+        stationName?: string;
+      };
+      const [host] = sanitizeHostDuo([body?.host, body?.host]);
+      const station =
+        typeof body?.stationName === "string" && body.stationName.trim()
+          ? body.stationName.trim().slice(0, 48)
+          : "POP Studio";
+
+      const sampleLine = `Hey, it's ${host.name} on ${station}. Drop a record and let's spin.`;
+      const result = await synthesizeBanterAudio(
+        [{ host: host.name, slot: "A", text: sampleLine }],
+        [host, host],
+        true,
+      );
+      res.json({
+        audio: result.audio,
+        mimeType: result.mimeType,
+        sampleLine,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Voice preview unavailable.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.get("/api/disc-art", async (req: Request, res: Response) => {
+    try {
+      const artist =
+        typeof req.query?.artist === "string" ? req.query.artist : "";
+      const title = typeof req.query?.title === "string" ? req.query.title : "";
+      const album = typeof req.query?.album === "string" ? req.query.album : "";
+
+      const data = await lookupDiscArtMetadata({ artist, title, album });
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.json(data);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to look up disc art.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.get("/api/audio-proxy", async (req: Request, res: Response) => {
+    try {
+      const targetUrl =
+        typeof req.query?.url === "string" ? req.query.url.trim() : "";
+      if (!targetUrl) {
+        res.status(400).json({ error: "Missing url parameter." });
+        return;
+      }
+      const { buffer, contentType } =
+        await fetchAllowlistedPreviewAudio(targetUrl);
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Cache-Control", "private, max-age=300");
+      res.send(buffer);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to load preview audio.";
+      res.status(400).json({ error: message });
     }
   });
 

@@ -23,6 +23,8 @@ export interface HostPersona {
   name: string;
   persona: string;
   voice: HostVoiceName;
+  speed?: number;
+  pitch?: number;
 }
 
 export type HostDuo = [HostPersona, HostPersona];
@@ -58,3 +60,63 @@ export type PlaybackPhase =
   | "loading-break"
   | "playing-break"
   | "playing-track";
+
+export type PlayerDeckMode = "vinyl" | "cd" | "radio" | "carplay";
+
+export type StudioThemePreset =
+  | "auto"
+  | "pastel-glass"
+  | "midnight-booth"
+  | "warm-analog"
+  | "mint-studio";
+
+export type EqualizerStyle = "bars" | "mirrored" | "minimal";
+
+export type HostFormat = "duo" | "solo";
+
+export type BanterLength = "short" | "balanced" | "deep";
+
+export type VinylColorMode =
+  | "auto"
+  | "black"
+  | "album"
+  | "ruby"
+  | "cobalt"
+  | "mint"
+  | "amber"
+  | "cream"
+  | "clear";
+
+export interface StudioSettings {
+  stationName: string;
+  stationFrequency: string;
+  stationTagline: string;
+  deckMode: PlayerDeckMode;
+  vinylColorMode: VinylColorMode;
+  themePreset: StudioThemePreset;
+  customAccent: string | null;
+  eqStyle: EqualizerStyle;
+  hostFormat: HostFormat;
+  banterLength: BanterLength;
+  customVibePrompt: string;
+  fadeSeconds: number;
+  musicVolume: number;
+  voiceVolume: number;
+  sfxIntroEnabled: boolean;
+  sfxChimeEnabled: boolean;
+  sfxNeedleEnabled: boolean;
+}
+
+export interface RecordedMixSegment {
+  id: string;
+  kind: "sfx-intro" | "sfx-chime" | "sfx-outro" | "break" | "track";
+  label: string;
+  audioUrl?: string;
+  playedDurationSec?: number;
+  playbackRate?: number;
+  fadeIn?: boolean;
+  fadeOut?: boolean;
+  includeNeedleDrop?: boolean;
+  includeTonearmLift?: boolean;
+  recordedAt: number;
+}

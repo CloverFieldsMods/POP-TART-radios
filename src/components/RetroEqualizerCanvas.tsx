@@ -3,7 +3,7 @@ import {
   DEFAULT_AMBIENT_PALETTE,
   type AlbumPalette,
 } from "../lib/albumPalette";
-import type { PlaybackPhase } from "../types";
+import type { EqualizerStyle, PlaybackPhase } from "../types";
 
 interface RetroEqualizerCanvasProps {
   audioElement: HTMLAudioElement | null;
@@ -15,6 +15,7 @@ interface RetroEqualizerCanvasProps {
   genre: string;
   reducedMotion: boolean;
   palette?: AlbumPalette;
+  styleMode?: EqualizerStyle;
 }
 
 const BAND_COUNT = 24;
@@ -45,6 +46,7 @@ export default function RetroEqualizerCanvas({
   genre,
   reducedMotion,
   palette = DEFAULT_AMBIENT_PALETTE,
+  styleMode = "bars",
 }: RetroEqualizerCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const captureRef = useRef<AudioCaptureAttachment | null>(null);
@@ -62,6 +64,7 @@ export default function RetroEqualizerCanvas({
     genre,
     reducedMotion,
     palette,
+    styleMode,
   });
   stateRef.current = {
     audioElement,
@@ -72,6 +75,7 @@ export default function RetroEqualizerCanvas({
     genre,
     reducedMotion,
     palette,
+    styleMode,
   };
 
   const drawSingleFrameRef = useRef<(() => void) | null>(null);
@@ -202,6 +206,7 @@ export default function RetroEqualizerCanvas({
         genre: curGenre,
         reducedMotion: reduced,
         palette: curPalette,
+        styleMode: curStyle,
       } = stateRef.current;
 
       const levels = levelsRef.current;
@@ -360,71 +365,164 @@ export default function RetroEqualizerCanvas({
       const padY = 6;
       const usableW = width - padX * 2;
       const usableH = height - padY * 2;
-      const colGap = 3;
-      const barW = Math.max(
-        4,
-        Math.floor((usableW - colGap * (BAND_COUNT - 1)) / BAND_COUNT),
-      );
-      const totalBarsW = barW * BAND_COUNT + colGap * (BAND_COUNT - 1);
-      const startX = Math.floor((width - totalBarsW) / 2);
 
-      const segGap = 2;
-      const segH = Math.max(
-        2.5,
-        (usableH - segGap * (SEGMENTS_PER_BAND - 1)) / SEGMENTS_PER_BAND,
-      );
+      if (curStyle === "minimal") {
+        // Smooth ambient waveform ribbon
+        const stepX = usableW / Math.max(1, BAND_COUNT - 1);
+        const midY = height / 2;
+        const grad = ctx.createLinearGradient(padX, 0, width - padX, 0);
+        if (curPhase === "playing-break" && hostSlot === "A") {
+          grad.addColorStop(0, "#F5A86E");
+          grad.addColorStop(0.5, "#FFD2B3");
+          grad.addColorStop(1, "#FFE6CC");
+        } else if (curPhase === "playing-break" && hostSlot === "B") {
+          grad.addColorStop(0, "#4AD2AF");
+          grad.addColorStop(0.5, "#86EFD4");
+          grad.addColorStop(1, "#D6F9EB");
+        } else {
+          grad.addColorStop(0, curPalette.eqLow);
+          grad.addColorStop(0.5, curPalette.eqMid);
+          grad.addColorStop(1, curPalette.eqHigh);
+        }
 
-      for (let b = 0; b < BAND_COUNT; b++) {
-        const x = startX + b * (barW + colGap);
-        const litCount = Math.round(levels[b] * SEGMENTS_PER_BAND);
-        const peakSeg = Math.min(
-          SEGMENTS_PER_BAND - 1,
-          Math.floor(peaks[b] * SEGMENTS_PER_BAND),
+        // Upper & lower mirrored soft fill
+        ctx.beginPath();
+        for (let b = 0; b < BAND_COUNT; b++) {
+          const x = padX + b * stepX;
+          const amp = levels[b] * (usableH * 0.44);
+          const y = midY - amp;
+          if (b === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        for (let b = BAND_COUNT - 1; b >= 0; b--) {
+          const x = padX + b * stepX;
+          const amp = levels[b] * (usableH * 0.44);
+          ctx.lineTo(x, midY + amp);
+        }
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.globalAlpha = 0.28;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+
+        // Crisp upper & lower strokes
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 2;
+        for (const sign of [-1, 1]) {
+          ctx.beginPath();
+          for (let b = 0; b < BAND_COUNT; b++) {
+            const x = padX + b * stepX;
+            const y = midY + sign * levels[b] * (usableH * 0.44);
+            if (b === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+      } else if (curStyle === "mirrored") {
+        // Symmetric center-outward mirrored spectrum bars
+        const colGap = 3;
+        const barW = Math.max(
+          4,
+          Math.floor((usableW - colGap * (BAND_COUNT - 1)) / BAND_COUNT),
         );
+        const totalBarsW = barW * BAND_COUNT + colGap * (BAND_COUNT - 1);
+        const startX = Math.floor((width - totalBarsW) / 2);
+        const midY = height / 2;
+        const maxHalfH = usableH * 0.46;
 
-        for (let s = 0; s < SEGMENTS_PER_BAND; s++) {
-          const y = height - padY - (s + 1) * segH - s * segGap;
-          const isLit = s < litCount;
-          const isPeakCap = playing && s === peakSeg && peaks[b] > 0.09;
+        for (let b = 0; b < BAND_COUNT; b++) {
+          const x = startX + b * (barW + colGap);
+          const halfH = Math.max(2, levels[b] * maxHalfH);
+          const ratio = b / (BAND_COUNT - 1);
 
-          if (!isLit && !isPeakCap) {
-            ctx.fillStyle = "rgba(229, 217, 255, 0.07)";
-          } else if (curPhase === "playing-break" && hostSlot === "A") {
-            ctx.fillStyle =
-              s >= SEGMENTS_PER_BAND - 2
-                ? "#FFE6CC"
-                : s >= 6
-                  ? "#FFD2B3"
-                  : "#F5A86E";
+          if (curPhase === "playing-break" && hostSlot === "A") {
+            ctx.fillStyle = levels[b] > 0.68 ? "#FFE6CC" : "#F5A86E";
           } else if (curPhase === "playing-break" && hostSlot === "B") {
-            ctx.fillStyle =
-              s >= SEGMENTS_PER_BAND - 2
-                ? "#D6F9EB"
-                : s >= 6
-                  ? "#86EFD4"
-                  : "#4AD2AF";
+            ctx.fillStyle = levels[b] > 0.68 ? "#D6F9EB" : "#4AD2AF";
           } else {
-            // Music pastel gradient derived directly from the active album cover
-            if (s >= SEGMENTS_PER_BAND - 2) {
-              ctx.fillStyle = curPalette.eqPeak;
-            } else {
-              const ratio = b / (BAND_COUNT - 1);
-              ctx.fillStyle =
-                ratio < 0.34
-                  ? curPalette.eqLow
-                  : ratio < 0.68
-                    ? curPalette.eqMid
-                    : curPalette.eqHigh;
-            }
+            ctx.fillStyle =
+              ratio < 0.34
+                ? curPalette.eqLow
+                : ratio < 0.68
+                  ? curPalette.eqMid
+                  : curPalette.eqHigh;
           }
 
           ctx.beginPath();
           if (typeof ctx.roundRect === "function") {
-            ctx.roundRect(x, y, barW, segH, 1.5);
+            ctx.roundRect(x, midY - halfH, barW, halfH * 2, 2);
           } else {
-            ctx.rect(x, y, barW, segH);
+            ctx.rect(x, midY - halfH, barW, halfH * 2);
           }
           ctx.fill();
+        }
+      } else {
+        // Classic 12-segment LED bars
+        const colGap = 3;
+        const barW = Math.max(
+          4,
+          Math.floor((usableW - colGap * (BAND_COUNT - 1)) / BAND_COUNT),
+        );
+        const totalBarsW = barW * BAND_COUNT + colGap * (BAND_COUNT - 1);
+        const startX = Math.floor((width - totalBarsW) / 2);
+
+        const segGap = 2;
+        const segH = Math.max(
+          2.5,
+          (usableH - segGap * (SEGMENTS_PER_BAND - 1)) / SEGMENTS_PER_BAND,
+        );
+
+        for (let b = 0; b < BAND_COUNT; b++) {
+          const x = startX + b * (barW + colGap);
+          const litCount = Math.round(levels[b] * SEGMENTS_PER_BAND);
+          const peakSeg = Math.min(
+            SEGMENTS_PER_BAND - 1,
+            Math.floor(peaks[b] * SEGMENTS_PER_BAND),
+          );
+
+          for (let s = 0; s < SEGMENTS_PER_BAND; s++) {
+            const y = height - padY - (s + 1) * segH - s * segGap;
+            const isLit = s < litCount;
+            const isPeakCap = playing && s === peakSeg && peaks[b] > 0.09;
+
+            if (!isLit && !isPeakCap) {
+              ctx.fillStyle = "rgba(229, 217, 255, 0.07)";
+            } else if (curPhase === "playing-break" && hostSlot === "A") {
+              ctx.fillStyle =
+                s >= SEGMENTS_PER_BAND - 2
+                  ? "#FFE6CC"
+                  : s >= 6
+                    ? "#FFD2B3"
+                    : "#F5A86E";
+            } else if (curPhase === "playing-break" && hostSlot === "B") {
+              ctx.fillStyle =
+                s >= SEGMENTS_PER_BAND - 2
+                  ? "#D6F9EB"
+                  : s >= 6
+                    ? "#86EFD4"
+                    : "#4AD2AF";
+            } else {
+              if (s >= SEGMENTS_PER_BAND - 2) {
+                ctx.fillStyle = curPalette.eqPeak;
+              } else {
+                const ratio = b / (BAND_COUNT - 1);
+                ctx.fillStyle =
+                  ratio < 0.34
+                    ? curPalette.eqLow
+                    : ratio < 0.68
+                      ? curPalette.eqMid
+                      : curPalette.eqHigh;
+              }
+            }
+
+            ctx.beginPath();
+            if (typeof ctx.roundRect === "function") {
+              ctx.roundRect(x, y, barW, segH, 1.5);
+            } else {
+              ctx.rect(x, y, barW, segH);
+            }
+            ctx.fill();
+          }
         }
       }
 
@@ -454,7 +552,7 @@ export default function RetroEqualizerCanvas({
 
   useEffect(() => {
     drawSingleFrameRef.current?.();
-  }, [reducedMotion, isPlaying, phase, activeHostSlot, trackId, palette]);
+  }, [reducedMotion, isPlaying, phase, activeHostSlot, trackId, palette, styleMode]);
 
   const readoutModeLabel =
     phase === "playing-break"
@@ -469,34 +567,34 @@ export default function RetroEqualizerCanvas({
 
   return (
     <div
-      className="w-full max-w-[430px] mb-5 rounded-2xl border border-white/75 bg-[#1B142B]/84 backdrop-blur-xl px-3.5 py-2.5 shadow-[inset_0_1px_1px_rgba(255,255,255,0.28),0_14px_28px_-10px_var(--ps-shadow)]"
+      className="w-full max-w-[440px] rounded-xl border border-black/10 dark:border-white/12 bg-[#141418]/92 px-3.5 py-2.5 shadow-inner"
       aria-label="Retro audio frequency equalizer"
     >
-      <div className="flex items-center justify-between text-[10px] font-mono tracking-wider text-white/75 mb-1.5 px-0.5">
+      <div className="flex items-center justify-between text-[10px] font-mono tracking-wider text-white/70 mb-1.5 px-0.5">
         <span className="flex items-center gap-1.5">
           <span
             aria-hidden="true"
             className={
               isPlaying
                 ? activeHostSlot === "A"
-                  ? "w-1.5 h-1.5 rounded-full bg-[#FFB98A]"
+                  ? "w-1.5 h-1.5 rounded-full bg-amber-400"
                   : activeHostSlot === "B"
-                    ? "w-1.5 h-1.5 rounded-full bg-[#7CDAC0]"
+                    ? "w-1.5 h-1.5 rounded-full bg-teal-400"
                     : "w-1.5 h-1.5 rounded-full bg-[var(--ps-accent)]"
-                : "w-1.5 h-1.5 rounded-full bg-[#6C5E82]"
+                : "w-1.5 h-1.5 rounded-full bg-white/25"
             }
           />
-          <span>EQ SPECTRUM</span>
+          <span>SPECTRUM</span>
         </span>
-        <span className="text-[var(--ps-progress-via)]">{readoutModeLabel}</span>
+        <span className="text-white/60">{readoutModeLabel}</span>
       </div>
 
       <canvas
         ref={canvasRef}
-        className="w-full h-[68px] sm:h-[76px] block rounded-lg bg-[#120D1E]/80 border border-white/10"
+        className="w-full h-[52px] sm:h-[58px] block rounded-lg bg-[#0B0B0E]/90 border border-white/10"
       />
 
-      <div className="mt-1 flex items-center justify-between text-[9px] font-mono text-white/55 px-1">
+      <div className="mt-1 flex items-center justify-between text-[9px] font-mono text-white/45 px-1">
         <span>60Hz</span>
         <span>250Hz</span>
         <span>1kHz</span>

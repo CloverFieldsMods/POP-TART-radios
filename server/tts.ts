@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
-import { sanitizeHostDuo } from "../src/lib/hosts.ts";
+import { EdgeTTS } from "node-edge-tts";
+import { getVoiceOption, sanitizeHostDuo } from "../src/lib/hosts.ts";
 import type { BanterTurn, HostDuo, HostPersona } from "../src/types.ts";
 
 let cachedTtsAi: GoogleGenAI | null = null;
@@ -22,15 +23,16 @@ function getTtsAi(): GoogleGenAI {
   return cachedTtsAi;
 }
 
-const TTS_TIMEOUT_MS = 16_000;
-const BACKUP_TTS_TIMEOUT_MS = 7_000;
+const TTS_TIMEOUT_MS = 18_000;
+const EDGE_TTS_TIMEOUT_MS = 8_500;
 
 let studioTtsBlockedUntil = 0;
 let liteTtsBlockedUntil = 0;
+let edgeTtsBlockedUntil = 0;
 
 export interface SynthesizedBanterAudio {
-  audio: string;
-  mimeType: string;
+  audio: string | null;
+  mimeType: string | null;
   ttsNotice?: string;
   ttsQuotaExceeded?: boolean;
 }
@@ -47,24 +49,37 @@ function resolveTurnPersona(
     : hostA;
 }
 
-function resolveTurnSlot(
-  turn: BanterTurn,
+function isSingleSpeakerBreak(
+  turns: BanterTurn[],
   hostA: HostPersona,
   hostB: HostPersona,
-): "A" | "B" {
-  if (turn.slot === "B") return "B";
-  if (turn.slot === "A") return "A";
-  return turn.host.trim().toLowerCase() === hostB.name.toLowerCase()
-    ? "B"
-    : "A";
+): boolean {
+  if (turns.length === 0) return true;
+  if (turns.length === 1) return true;
+  const speakers = new Set<string>();
+  for (const turn of turns) {
+    const persona = resolveTurnPersona(turn, hostA, hostB);
+    speakers.add(`${persona.name.toLowerCase()}::${persona.voice}`);
+  }
+  return speakers.size <= 1;
+}
+
+function buildVoiceStylePrompt(persona: HostPersona): string {
+  const opt = getVoiceOption(persona.voice);
+  const vocalRole =
+    opt.gender === "male"
+      ? "Warm natural male FM radio host voice, rich studio close-mic presence"
+      : "Natural warm female FM radio host voice, clear studio close-mic presence";
+  return `${vocalRole}. ${persona.persona} Unhurried, conversational, never stiff or robotic.`;
 }
 
 function shapeConversationalLine(
   speakerName: string,
   text: string,
+  withSpeakerPrefix: boolean,
 ): string {
-  const withPacing = text.replace(/\s+—\s+/g, ", ").trim();
-  return `${speakerName}: ${withPacing}`;
+  const cleaned = text.replace(/\s+—\s+/g, ", ").replace(/\s+/g, " ").trim();
+  return withSpeakerPrefix ? `${speakerName}: ${cleaned}` : cleaned;
 }
 
 function extractWavPcmAndHeader(wavBuffer: Buffer): {
@@ -111,8 +126,8 @@ function stitchWavBuffers(wavBuffers: Buffer[]): Buffer {
     return wavBuffers[0];
   }
 
-  // ~140ms pause between alternating hosts (24kHz * 2 bytes * 0.14s = 6720 bytes)
-  const silenceGap = Buffer.alloc(6720);
+  // ~160ms natural conversational breath between alternating hosts (24kHz * 2 bytes * 0.16s = 7680 bytes)
+  const silenceGap = Buffer.alloc(7680);
   const chunks: Buffer[] = [];
   parts.forEach((p, idx) => {
     if (idx > 0) chunks.push(silenceGap);
@@ -141,10 +156,10 @@ async function synthesizeWithGeminiStudio(
           parts: turns.map((turn) => {
             const persona = resolveTurnPersona(turn, hostA, hostB);
             return {
-              text: shapeConversationalLine(persona.name, turn.text),
+              text: shapeConversationalLine(persona.name, turn.text, true),
               speechMetadata: {
                 speaker: persona.name,
-                style: `${persona.persona} Speaking naturally in real-time FM radio co-host banter, unhurried cadence, never stiff or robotic.`,
+                style: buildVoiceStylePrompt(persona),
               },
             };
           }),
@@ -189,155 +204,207 @@ async function synthesizeWithGeminiStudio(
   return base64Audio;
 }
 
+async function synthesizeSingleLineWithGeminiLite(
+  text: string,
+  persona: HostPersona,
+): Promise<Buffer> {
+  const cleanLine = shapeConversationalLine(persona.name, text, false);
+  const response = await Promise.race([
+    getTtsAi().models.generateContent({
+      model: "gemini-3.8-flash-lite-tts",
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              text: cleanLine,
+              speechMetadata: {
+                style: buildVoiceStylePrompt(persona),
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: persona.voice },
+          },
+        },
+      },
+    }),
+    new Promise<never>((_, reject) =>
+      setTimeout(
+        () => reject(new Error("Gemini lite voice generation timed out.")),
+        TTS_TIMEOUT_MS,
+      ),
+    ),
+  ]);
+
+  const parts = response.candidates?.[0]?.content?.parts ?? [];
+  const audioPart = parts.find((part) => part.inlineData?.data);
+  const base64Audio = audioPart?.inlineData?.data;
+  if (!base64Audio) {
+    throw new Error("Gemini lite TTS returned no audio data.");
+  }
+  return Buffer.from(base64Audio, "base64");
+}
+
 async function synthesizeWithGeminiLite(
   turns: BanterTurn[],
   hostA: HostPersona,
   hostB: HostPersona,
+  singleSpeaker: boolean,
 ): Promise<string> {
-  const wavBuffers = await Promise.all(
-    turns.map(async (turn) => {
-      const persona = resolveTurnPersona(turn, hostA, hostB);
-      const cleanLine = turn.text.replace(/\s+—\s+/g, ", ").trim();
-      const response = await Promise.race([
-        getTtsAi().models.generateContent({
-          model: "gemini-3.8-flash-lite-tts",
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  text: cleanLine,
-                  speechMetadata: {
-                    style: `${persona.persona} Warm, natural FM radio co-host cadence.`,
-                  },
-                },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: persona.voice },
-              },
-            },
-          },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () => reject(new Error("Gemini lite voice generation timed out.")),
-            TTS_TIMEOUT_MS,
-          ),
-        ),
-      ]);
+  if (singleSpeaker) {
+    const mergedText = turns.map((t) => t.text.trim()).filter(Boolean).join(" ");
+    const wav = await synthesizeSingleLineWithGeminiLite(mergedText, hostA);
+    return wav.toString("base64");
+  }
 
-      const parts = response.candidates?.[0]?.content?.parts ?? [];
-      const audioPart = parts.find((part) => part.inlineData?.data);
-      const base64Audio = audioPart?.inlineData?.data;
-      if (!base64Audio) {
-        throw new Error("Gemini lite TTS returned no audio data.");
-      }
-      return Buffer.from(base64Audio, "base64");
-    }),
-  );
-
+  // Run sequentially to avoid parallel RPM burst limits on free-tier keys
+  const wavBuffers: Buffer[] = [];
+  for (const turn of turns) {
+    const persona = resolveTurnPersona(turn, hostA, hostB);
+    const wav = await synthesizeSingleLineWithGeminiLite(turn.text, persona);
+    wavBuffers.push(wav);
+  }
   return stitchWavBuffers(wavBuffers).toString("base64");
 }
 
-function splitSpeechChunks(text: string, maxLen = 180): string[] {
-  const normalized = text.replace(/\s+—\s+/g, ", ").replace(/\s+/g, " ").trim();
-  if (!normalized) return [];
-  if (normalized.length <= maxLen) return [normalized];
-
-  const chunks: string[] = [];
-  let remaining = normalized;
-  while (remaining.length > maxLen) {
-    const slice = remaining.slice(0, maxLen);
-    let splitAt = Math.max(
-      slice.lastIndexOf(". "),
-      slice.lastIndexOf("! "),
-      slice.lastIndexOf("? "),
-      slice.lastIndexOf(", "),
-    );
-    if (splitAt < Math.floor(maxLen * 0.45)) {
-      splitAt = slice.lastIndexOf(" ");
-    }
-    if (splitAt <= 0) {
-      splitAt = maxLen;
-    } else {
-      splitAt += 1;
-    }
-    chunks.push(remaining.slice(0, splitAt).trim());
-    remaining = remaining.slice(splitAt).trim();
-  }
-  if (remaining) chunks.push(remaining);
-  return chunks.filter(Boolean);
+function formatEdgeRate(speed = 1.0): string {
+  const deltaPct = Math.round((Math.max(0.85, Math.min(1.2, speed)) - 1.0) * 100);
+  if (deltaPct === 0) return "default";
+  return `${deltaPct > 0 ? "+" : ""}${deltaPct}%`;
 }
 
-function resolveBackupAccent(
-  voice: HostPersona["voice"],
-  slot: "A" | "B",
-  otherAccent?: string,
-): string {
-  const accentMap: Record<HostPersona["voice"], string> = {
-    Charon: "en-GB",
-    Zephyr: "en-US",
-    Puck: "en-AU",
-    Kore: "en-US",
-    Fenrir: "en-GB",
-  };
-  let chosen = accentMap[voice] ?? (slot === "A" ? "en-US" : "en-GB");
-  if (otherAccent && chosen === otherAccent) {
-    chosen = chosen === "en-US" ? "en-GB" : "en-US";
-  }
-  return chosen;
+function formatEdgePitch(pitch = 1.0, extraHz = 0): string {
+  const deltaHz =
+    Math.round((Math.max(0.85, Math.min(1.2, pitch)) - 1.0) * 40) + extraHz;
+  if (deltaHz === 0) return "default";
+  return `${deltaHz > 0 ? "+" : ""}${deltaHz}Hz`;
 }
 
-async function synthesizeWithBackupEnglishTts(
+async function runEdgeTtsStream(
+  text: string,
+  voice: string,
+  lang: string,
+  rate: string,
+  pitch: string,
+): Promise<Buffer> {
+  const tts = new EdgeTTS({
+    voice,
+    lang,
+    outputFormat: "audio-24khz-48kbitrate-mono-mp3",
+    rate,
+    pitch,
+    timeout: EDGE_TTS_TIMEOUT_MS,
+  });
+
+  const chunks: Buffer[] = [];
+  for await (const chunk of tts.streamAudio(text)) {
+    if (Buffer.isBuffer(chunk)) {
+      chunks.push(chunk);
+    }
+  }
+  const combined = Buffer.concat(chunks);
+  if (combined.length < 128) {
+    throw new Error("Neural voice service returned empty audio.");
+  }
+  return combined;
+}
+
+async function synthesizeWithEdgeNeuralTts(
   turns: BanterTurn[],
   hostA: HostPersona,
   hostB: HostPersona,
+  singleSpeaker: boolean,
 ): Promise<string> {
-  const accentA = resolveBackupAccent(hostA.voice, "A");
-  const accentB = resolveBackupAccent(hostB.voice, "B", accentA);
+  const optA = getVoiceOption(hostA.voice);
+  const optB = getVoiceOption(hostB.voice);
 
-  const requests: Array<{ text: string; tl: string }> = [];
-  for (const turn of turns) {
-    const slot = resolveTurnSlot(turn, hostA, hostB);
-    const tl = slot === "B" ? accentB : accentA;
-    for (const chunk of splitSpeechChunks(turn.text, 180)) {
-      requests.push({ text: chunk, tl });
+  const synthTurn = async (
+    text: string,
+    persona: HostPersona,
+    candidates: Array<{ voice: string; lang: string }>,
+    avoidVoice?: string,
+    extraHz = 0,
+  ): Promise<{ buf: Buffer; usedVoice: string }> => {
+    const cleanText = shapeConversationalLine(persona.name, text, false);
+    if (!cleanText) {
+      throw new Error("Empty speech turn.");
+    }
+
+    const ordered = [
+      ...candidates.filter((c) => c.voice !== avoidVoice),
+      ...candidates.filter((c) => c.voice === avoidVoice),
+    ];
+
+    const rate = formatEdgeRate(persona.speed ?? 1.0);
+    const pitch = formatEdgePitch(persona.pitch ?? 1.0, extraHz);
+
+    let lastErr: unknown = null;
+    for (const candidate of ordered) {
+      try {
+        const buf = await runEdgeTtsStream(
+          cleanText,
+          candidate.voice,
+          candidate.lang,
+          rate,
+          pitch,
+        );
+        return { buf, usedVoice: candidate.voice };
+      } catch (err) {
+        lastErr = err;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+    throw lastErr ?? new Error("Neural voice synthesis failed.");
+  };
+
+  if (singleSpeaker) {
+    const mergedText = turns.map((t) => t.text.trim()).filter(Boolean).join(" ");
+    const { buf } = await synthTurn(mergedText, hostA, optA.neuralVoices);
+    return buf.toString("base64");
+  }
+
+  const mp3Buffers: Buffer[] = [];
+  let chosenVoiceA: string | undefined;
+  let chosenVoiceB: string | undefined;
+
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
+    const persona = resolveTurnPersona(turn, hostA, hostB);
+    const isB =
+      turn.slot === "B" ||
+      (turn.slot !== "A" &&
+        turn.host.trim().toLowerCase() === hostB.name.toLowerCase());
+    const candidates = isB ? optB.neuralVoices : optA.neuralVoices;
+    const avoidVoice = isB ? chosenVoiceA : chosenVoiceB;
+
+    // Slight pitch offset only if both slots ended up on the exact same voice
+    const sameGenderFallback =
+      optA.gender === optB.gender && hostA.voice === hostB.voice;
+    const extraHz = sameGenderFallback ? (isB ? 5 : -5) : 0;
+
+    const { buf, usedVoice } = await synthTurn(
+      turn.text,
+      persona,
+      candidates,
+      avoidVoice,
+      extraHz,
+    );
+    if (isB && !chosenVoiceB) chosenVoiceB = usedVoice;
+    if (!isB && !chosenVoiceA) chosenVoiceA = usedVoice;
+    mp3Buffers.push(buf);
+
+    if (i < turns.length - 1) {
+      await new Promise((r) => setTimeout(r, 90));
     }
   }
 
-  if (requests.length === 0) {
-    throw new Error("No spoken lines to synthesize.");
-  }
-
-  const mp3Chunks = await Promise.all(
-    requests.map(async ({ text, tl }) => {
-      const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${encodeURIComponent(
-        tl,
-      )}&client=tw-ob&q=${encodeURIComponent(text)}`;
-      const res = await fetch(url, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        },
-        signal: AbortSignal.timeout(BACKUP_TTS_TIMEOUT_MS),
-      });
-      if (!res.ok) {
-        throw new Error(`Backup voice service returned ${res.status}.`);
-      }
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length < 128) {
-        throw new Error("Backup voice service returned empty audio.");
-      }
-      return buf;
-    }),
-  );
-
-  return Buffer.concat(mp3Chunks).toString("base64");
+  return Buffer.concat(mp3Buffers).toString("base64");
 }
 
 function getErrorStatus(error: unknown): number | undefined {
@@ -352,44 +419,81 @@ function getQuotaCooldownMs(error: unknown): number {
 export async function synthesizeBanterAudio(
   turns: BanterTurn[],
   rawHosts?: HostDuo,
+  forceSingleSpeaker = false,
 ): Promise<SynthesizedBanterAudio> {
   const [hostA, hostB] = sanitizeHostDuo(rawHosts);
+  const singleSpeaker =
+    forceSingleSpeaker || isSingleSpeakerBreak(turns, hostA, hostB);
   const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
   let quotaHit = false;
 
-  if (hasGeminiKey && Date.now() >= studioTtsBlockedUntil) {
-    try {
-      const audio = await synthesizeWithGeminiStudio(turns, hostA, hostB);
-      return { audio, mimeType: "audio/wav" };
-    } catch (error) {
-      if (getErrorStatus(error) === 429) {
-        quotaHit = true;
-        studioTtsBlockedUntil = Date.now() + getQuotaCooldownMs(error);
+  if (hasGeminiKey) {
+    // 1. Multi-speaker Duo uses flagship gemini-3.8-flash-tts
+    if (!singleSpeaker && Date.now() >= studioTtsBlockedUntil) {
+      try {
+        const audio = await synthesizeWithGeminiStudio(turns, hostA, hostB);
+        return { audio, mimeType: "audio/wav" };
+      } catch (error) {
+        if (getErrorStatus(error) === 429) {
+          quotaHit = true;
+          studioTtsBlockedUntil = Date.now() + getQuotaCooldownMs(error);
+        }
       }
+    } else if (!singleSpeaker) {
+      quotaHit = true;
     }
-  } else if (hasGeminiKey) {
-    quotaHit = true;
+
+    // 2. Single-speaker (Solo DJ / Voice Preview) or non-429 fallback uses gemini-3.8-flash-lite-tts
+    if (Date.now() >= liteTtsBlockedUntil) {
+      try {
+        const audio = await synthesizeWithGeminiLite(
+          turns,
+          hostA,
+          hostB,
+          singleSpeaker,
+        );
+        return { audio, mimeType: "audio/wav" };
+      } catch (error) {
+        if (getErrorStatus(error) === 429) {
+          quotaHit = true;
+          liteTtsBlockedUntil = Date.now() + getQuotaCooldownMs(error);
+        }
+      }
+    } else {
+      quotaHit = true;
+    }
   }
 
-  if (hasGeminiKey && Date.now() >= liteTtsBlockedUntil) {
+  // 3. Free Neural Male/Female Fallback (Microsoft Edge Neural Voices)
+  if (Date.now() >= edgeTtsBlockedUntil) {
     try {
-      const audio = await synthesizeWithGeminiLite(turns, hostA, hostB);
-      return { audio, mimeType: "audio/wav" };
-    } catch (error) {
-      if (getErrorStatus(error) === 429) {
-        quotaHit = true;
-        liteTtsBlockedUntil = Date.now() + getQuotaCooldownMs(error);
-      }
+      const neuralAudio = await synthesizeWithEdgeNeuralTts(
+        turns,
+        hostA,
+        hostB,
+        singleSpeaker,
+      );
+      return {
+        audio: neuralAudio,
+        mimeType: "audio/mpeg",
+        ttsQuotaExceeded: quotaHit,
+        ttsNotice: quotaHit
+          ? "Studio Gemini voice limit reached — playing neural radio voices."
+          : undefined,
+      };
+    } catch {
+      // Short cooldown so transient throttling recovers cleanly
+      edgeTtsBlockedUntil = Date.now() + 30_000;
     }
   }
 
-  const backupAudio = await synthesizeWithBackupEnglishTts(turns, hostA, hostB);
+  // 4. Clean handoff to gender-matched browser/system voices (never rusty single-gender translate_tts)
   return {
-    audio: backupAudio,
-    mimeType: "audio/mpeg",
+    audio: null,
+    mimeType: null,
     ttsQuotaExceeded: quotaHit,
     ttsNotice: quotaHit
-      ? "Studio Gemini voice limit reached — playing backup English radio voices."
+      ? "Studio Gemini voice limit reached — using your device's natural voices."
       : undefined,
   };
 }
