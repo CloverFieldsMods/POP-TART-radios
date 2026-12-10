@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { Capacitor } from "@capacitor/core";
 import { ExternalLink, Youtube } from "lucide-react";
 
 interface YTPlayerInstance {
@@ -19,6 +20,7 @@ interface YTPlayerInstance {
   getCurrentTime: () => number;
   getDuration: () => number;
   getPlayerState: () => number;
+  getIframe?: () => HTMLIFrameElement;
   destroy: () => void;
 }
 
@@ -145,6 +147,8 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
     const pendingVideoRef = useRef<{ videoId: string; volume: number } | null>(
       null,
     );
+    const nudgeTimerRef = useRef<number | null>(null);
+    const watchdogTimerRef = useRef<number | null>(null);
     const [apiError, setApiError] = useState(false);
 
     const callbacksRef = useRef({
@@ -160,25 +164,73 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
       onError,
     };
 
+    const clearWatchdog = () => {
+      if (nudgeTimerRef.current !== null) {
+        window.clearTimeout(nudgeTimerRef.current);
+        nudgeTimerRef.current = null;
+      }
+      if (watchdogTimerRef.current !== null) {
+        window.clearTimeout(watchdogTimerRef.current);
+        watchdogTimerRef.current = null;
+      }
+    };
+
+    const armStartWatchdog = (player: YTPlayerInstance) => {
+      clearWatchdog();
+      nudgeTimerRef.current = window.setTimeout(() => {
+        try {
+          const state = player.getPlayerState();
+          if (state !== 1) {
+            player.unMute();
+            player.playVideo();
+          }
+        } catch {
+          // Ignore
+        }
+      }, 2100);
+
+      watchdogTimerRef.current = window.setTimeout(() => {
+        try {
+          const state = player.getPlayerState();
+          if (state !== 1 && state !== 2) {
+            callbacksRef.current.onError?.(150);
+          }
+        } catch {
+          callbacksRef.current.onError?.(150);
+        }
+      }, 7500);
+    };
+
     useEffect(() => {
       let disposed = false;
+      const isNative = (() => {
+        try {
+          return Capacitor.isNativePlatform();
+        } catch {
+          return false;
+        }
+      })();
 
       void loadYouTubeIframeApi()
         .then((YT) => {
           if (disposed || !hostRef.current) return;
 
+          const playerVars: Record<string, string | number> = {
+            autoplay: 0,
+            controls: 1,
+            rel: 0,
+            modestbranding: 1,
+            playsinline: 1,
+            enablejsapi: 1,
+          };
+          if (!isNative && window.location.origin.startsWith("http")) {
+            playerVars.origin = window.location.origin;
+          }
+
           const player = new YT.Player(hostRef.current, {
             width: "100%",
             height: "100%",
-            playerVars: {
-              autoplay: 0,
-              controls: 1,
-              rel: 0,
-              modestbranding: 1,
-              playsinline: 1,
-              enablejsapi: 1,
-              origin: window.location.origin,
-            },
+            playerVars,
             events: {
               onReady: (event) => {
                 if (disposed) {
@@ -187,6 +239,23 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
                 }
                 playerRef.current = event.target;
                 readyRef.current = true;
+
+                try {
+                  const iframe = event.target.getIframe?.();
+                  if (iframe) {
+                    iframe.setAttribute(
+                      "allow",
+                      "autoplay; encrypted-media; fullscreen; picture-in-picture",
+                    );
+                    iframe.setAttribute(
+                      "referrerpolicy",
+                      "strict-origin-when-cross-origin",
+                    );
+                  }
+                } catch {
+                  // Ignore iframe attribute errors
+                }
+
                 if (pendingVideoRef.current) {
                   const pending = pendingVideoRef.current;
                   pendingVideoRef.current = null;
@@ -195,21 +264,26 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
                     Math.round(Math.max(0, Math.min(1, pending.volume)) * 100),
                   );
                   event.target.loadVideoById(pending.videoId);
+                  armStartWatchdog(event.target);
                 }
               },
               onStateChange: (event) => {
                 if (disposed) return;
                 // 0 = ENDED, 1 = PLAYING, 2 = PAUSED
                 if (event.data === 1) {
+                  clearWatchdog();
                   callbacksRef.current.onPlaying?.();
                 } else if (event.data === 2) {
+                  clearWatchdog();
                   callbacksRef.current.onPaused?.();
                 } else if (event.data === 0) {
+                  clearWatchdog();
                   callbacksRef.current.onEnded?.();
                 }
               },
               onError: (event) => {
                 if (disposed) return;
+                clearWatchdog();
                 callbacksRef.current.onError?.(event.data);
               },
             },
@@ -220,12 +294,14 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
         .catch(() => {
           if (!disposed) {
             setApiError(true);
+            callbacksRef.current.onError?.(5);
           }
         });
 
       return () => {
         disposed = true;
         readyRef.current = false;
+        clearWatchdog();
         try {
           playerRef.current?.destroy();
         } catch {
@@ -250,7 +326,9 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
               Math.round(Math.max(0, Math.min(1, volume0To1)) * 100),
             );
             playerRef.current.loadVideoById(nextVideoId);
+            armStartWatchdog(playerRef.current);
           } catch {
+            clearWatchdog();
             callbacksRef.current.onError?.(5);
           }
         },
@@ -263,6 +341,7 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
           }
         },
         pause: () => {
+          clearWatchdog();
           try {
             playerRef.current?.pauseVideo();
           } catch {
@@ -271,6 +350,7 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
         },
         stop: () => {
           pendingVideoRef.current = null;
+          clearWatchdog();
           try {
             playerRef.current?.stopVideo();
           } catch {

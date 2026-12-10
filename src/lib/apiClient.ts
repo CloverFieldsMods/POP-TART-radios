@@ -1,4 +1,4 @@
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, CapacitorHttp } from "@capacitor/core";
 import { sanitizeHostDuo } from "./hosts";
 import type {
   BanterLength,
@@ -287,9 +287,12 @@ export async function lookupPlaylistSmart(
     );
   }
 
-  const tracks = await Promise.all(
+  const rawTracks = await Promise.all(
     lines.map((line, idx) => resolveLineDirect(line, idx)),
   );
+  const tracks = isNativeApp()
+    ? await enrichTracksWithYoutubeClient(rawTracks, 6)
+    : rawTracks;
   const firstMatched = tracks.find((t) => t.matched);
   const name = firstMatched?.genre
     ? `${firstMatched.genre} Broadcast`
@@ -299,7 +302,7 @@ export async function lookupPlaylistSmart(
     name,
     tracks,
     sourceNote: isNativeApp()
-      ? "Matched directly on Android via Apple catalog (30s previews & local files ready)."
+      ? "Matched directly on Android (YouTube full tracks + 30s previews ready)."
       : undefined,
   };
 }
@@ -522,25 +525,263 @@ export async function generateBreakSmart(payload: {
   return buildDirectDeviceBreak(payload, wikiFact);
 }
 
+const youtubeClientCache = new Map<
+  string,
+  Promise<{ videoId: string | null; candidates: string[] }>
+>();
+
+function parseYtDurationSec(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const parts = raw.trim().split(":").map(Number);
+  if (parts.some((n) => !Number.isFinite(n))) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+function extractYoutubeCandidatesFromHtml(html: string): Array<{
+  videoId: string;
+  title: string;
+  channel: string;
+  durationSec: number | null;
+}> {
+  const match = html.match(/var ytInitialData = (\{.+?\});<\/script>/);
+  if (!match) return [];
+  try {
+    const data = JSON.parse(match[1]) as {
+      contents?: {
+        twoColumnSearchResultsRenderer?: {
+          primaryContents?: {
+            sectionListRenderer?: {
+              contents?: Array<{
+                itemSectionRenderer?: {
+                  contents?: Array<{
+                    videoRenderer?: {
+                      videoId?: string;
+                      title?: { runs?: Array<{ text?: string }> };
+                      ownerText?: { runs?: Array<{ text?: string }> };
+                      longBylineText?: { runs?: Array<{ text?: string }> };
+                      lengthText?: { simpleText?: string };
+                    };
+                  }>;
+                };
+              }>;
+            };
+          };
+        };
+      };
+    };
+
+    const sections =
+      data?.contents?.twoColumnSearchResultsRenderer?.primaryContents
+        ?.sectionListRenderer?.contents ?? [];
+    const out: Array<{
+      videoId: string;
+      title: string;
+      channel: string;
+      durationSec: number | null;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const sec of sections) {
+      for (const item of sec?.itemSectionRenderer?.contents ?? []) {
+        const vr = item?.videoRenderer;
+        const videoId = vr?.videoId?.trim();
+        if (!videoId || !/^[A-Za-z0-9_-]{11}$/.test(videoId) || seen.has(videoId)) {
+          continue;
+        }
+        seen.add(videoId);
+        const title =
+          vr?.title?.runs?.map((r) => r.text ?? "").join("").trim() || "";
+        const channel =
+          vr?.ownerText?.runs?.[0]?.text?.trim() ||
+          vr?.longBylineText?.runs?.[0]?.text?.trim() ||
+          "";
+        const durationSec = parseYtDurationSec(vr?.lengthText?.simpleText);
+        if (title) {
+          out.push({ videoId, title, channel, durationSec });
+        }
+        if (out.length >= 16) return out;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function scoreYoutubeCandidateClient(
+  cand: { videoId: string; title: string; channel: string; durationSec: number | null },
+  targetTitle: string,
+  targetArtist: string,
+): number {
+  const vTitle = normalizeText(cand.title);
+  const vChannel = normalizeText(cand.channel);
+  const combined = `${vTitle} ${vChannel}`;
+  const tTitle = normalizeText(targetTitle);
+  const tArtist =
+    targetArtist.toLowerCase() === "independent artist" ||
+    targetArtist.toLowerCase() === "local audio"
+      ? ""
+      : normalizeText(targetArtist);
+
+  let score = 0;
+  if (tTitle) {
+    const tokens = tTitle.split(" ").filter(Boolean);
+    const hits = tokens.filter((t) => combined.includes(t)).length;
+    score += (hits / Math.max(1, tokens.length)) * 16;
+    if (vTitle.includes(tTitle)) score += 6;
+  }
+  if (tArtist) {
+    const tokens = tArtist.split(" ").filter(Boolean);
+    const hits = tokens.filter((t) => combined.includes(t)).length;
+    if (hits === 0) score -= 18;
+    else {
+      score += (hits / Math.max(1, tokens.length)) * 12;
+      if (vChannel.includes(tArtist) || vTitle.includes(tArtist)) score += 4;
+    }
+  }
+  if (cand.channel.endsWith(" - Topic")) score += 8;
+  if (vTitle.includes("official audio") || vTitle.includes("audio")) score += 5;
+  else if (vTitle.includes("lyrics") || vTitle.includes("lyric")) score += 3.5;
+
+  if (cand.durationSec !== null) {
+    if (cand.durationSec < 50) score -= 18;
+    else if (cand.durationSec > 720) score -= 14;
+    else if (cand.durationSec >= 90 && cand.durationSec <= 420) score += 3.5;
+  } else {
+    score -= 10;
+  }
+
+  for (const bad of ["cover", "karaoke", "tribute", "reaction", "tutorial", "nightcore", "slowed", "sped up", "1 hour"]) {
+    if (!tTitle.includes(bad) && vTitle.includes(bad)) score -= 24;
+  }
+  if (!tTitle.includes("live") && (/\blive\b/.test(vTitle) || vTitle.includes("concert") || vTitle.includes("unplugged"))) {
+    score -= 22;
+  }
+  return score;
+}
+
+async function performYoutubeLookupNative(
+  title: string,
+  artist: string,
+): Promise<{ videoId: string | null; candidates: string[] }> {
+  const cleanArtist =
+    artist.toLowerCase() === "independent artist" ||
+    artist.toLowerCase() === "local audio"
+      ? ""
+      : artist.trim();
+  const queryText = [cleanArtist, title.trim(), "official audio"]
+    .filter(Boolean)
+    .join(" ");
+  if (!queryText) return { videoId: null, candidates: [] };
+
+  try {
+    const res = await CapacitorHttp.get({
+      url: `https://www.youtube.com/results?search_query=${encodeURIComponent(queryText)}`,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      connectTimeout: 7000,
+      readTimeout: 7000,
+    });
+    if (res.status < 200 || res.status >= 300 || typeof res.data !== "string") {
+      return { videoId: null, candidates: [] };
+    }
+    const rawCandidates = extractYoutubeCandidatesFromHtml(res.data);
+    if (rawCandidates.length === 0) {
+      return { videoId: null, candidates: [] };
+    }
+    const ranked = rawCandidates
+      .map((cand) => ({
+        cand,
+        score: scoreYoutubeCandidateClient(cand, title, artist),
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8);
+
+    const candidates = ranked.map((r) => r.cand.videoId);
+    return {
+      videoId: candidates[0] ?? null,
+      candidates,
+    };
+  } catch {
+    return { videoId: null, candidates: [] };
+  }
+}
+
+async function enrichTracksWithYoutubeClient(
+  tracks: Track[],
+  maxImmediate = 6,
+): Promise<Track[]> {
+  const copy = [...tracks];
+  const limit = Math.min(copy.length, maxImmediate);
+  for (let start = 0; start < limit; start += 3) {
+    const slice = copy.slice(start, Math.min(start + 3, limit));
+    const matches = await Promise.all(
+      slice.map((t) =>
+        t.isLocalFile || t.youtubeId
+          ? Promise.resolve({
+              videoId: t.youtubeId ?? null,
+              candidates: t.youtubeCandidates ?? [],
+            })
+          : lookupYoutubeMatchSmart(t.title, t.artist),
+      ),
+    );
+    for (let i = 0; i < matches.length; i++) {
+      const idx = start + i;
+      const track = copy[idx];
+      const m = matches[i];
+      if (track && !track.isLocalFile && !track.youtubeId && m?.videoId) {
+        copy[idx] = {
+          ...track,
+          youtubeId: m.videoId,
+          youtubeCandidates: m.candidates ?? [m.videoId],
+        };
+      }
+    }
+  }
+  return copy;
+}
+
 export async function lookupYoutubeMatchSmart(
   title: string,
   artist: string,
 ): Promise<{ videoId?: string | null; candidates?: string[] } | null> {
-  if (!hasBackendApi()) return null;
-  try {
-    const res = await fetch(apiUrl("/api/youtube-match"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, artist }),
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as {
-      videoId?: string | null;
-      candidates?: string[];
-    };
-  } catch {
-    return null;
+  if (hasBackendApi()) {
+    try {
+      const res = await fetch(apiUrl("/api/youtube-match"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, artist }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          videoId?: string | null;
+          candidates?: string[];
+        };
+        if (data?.videoId) return data;
+      }
+      if (!isNativeApp()) return null;
+    } catch {
+      if (!isNativeApp()) return null;
+    }
   }
+
+  if (!isNativeApp()) return null;
+
+  const key = `${normalizeText(artist)}::${normalizeText(title)}`;
+  const cached = youtubeClientCache.get(key);
+  if (cached) return cached;
+
+  const promise = performYoutubeLookupNative(title, artist).then((res) => {
+    if (!res.videoId) youtubeClientCache.delete(key);
+    return res;
+  });
+  youtubeClientCache.set(key, promise);
+  return promise;
 }
 
 export async function fetchAutoDjSmart(payload: {
@@ -594,10 +835,16 @@ export async function fetchAutoDjSmart(payload: {
       if (!track.preview || seen.has(key)) continue;
       seen.add(key);
       collected.push(track);
-      if (collected.length >= (payload.count ?? 4)) return collected;
+      if (collected.length >= (payload.count ?? 4)) {
+        return isNativeApp()
+          ? enrichTracksWithYoutubeClient(collected, collected.length)
+          : collected;
+      }
     }
   }
-  return collected;
+  return isNativeApp()
+    ? enrichTracksWithYoutubeClient(collected, collected.length)
+    : collected;
 }
 
 export async function curateOrbSmart(payload: {
@@ -703,9 +950,14 @@ export async function curateOrbSmart(payload: {
     );
   }
 
+  const slice = picked.slice(0, payload.count);
+  const enriched = isNativeApp()
+    ? await enrichTracksWithYoutubeClient(slice, 6)
+    : slice;
+
   return {
-    tracks: picked.slice(0, payload.count),
-    note: `Curated ${picked.length} playable tracks on-device for your ${payload.mood || "custom"} mood.`,
+    tracks: enriched,
+    note: `Curated ${enriched.length} playable tracks on-device for your ${payload.mood || "custom"} mood.`,
     stationTitle: `${payload.mood || "Aurora"} Radio`,
   };
 }

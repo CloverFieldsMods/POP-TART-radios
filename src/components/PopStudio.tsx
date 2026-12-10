@@ -50,9 +50,16 @@ import {
 import {
   DEFAULT_HOST_DUO,
   computeBrowserSpeechProsody,
+  getVoiceOption,
   pickBrowserSpeechDuo,
   sanitizeHostDuo,
 } from "../lib/hosts";
+import {
+  hasNativeAndroidTtsBridge,
+  speakNativeAndroidTurn,
+  stopNativeAndroidTts,
+  waitForNativeAndroidTtsReady,
+} from "../lib/nativeTts";
 import {
   createSavedStationEntry,
   loadSavedStations,
@@ -654,6 +661,7 @@ export default function PopStudio() {
       speechTimerRef.current = null;
     }
     setSpeechTurnIndex(null);
+    stopNativeAndroidTts();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
@@ -1862,9 +1870,21 @@ export default function PopStudio() {
       setDuration(totalEstimatedDuration);
       setCurrentTime(0);
 
+      const useNativeAndroidTts = await waitForNativeAndroidTtsReady();
+      if (
+        speechRunIdRef.current !== runId ||
+        sessionIdRef.current !== sessionId ||
+        phaseRef.current !== "playing-break"
+      ) {
+        return;
+      }
+
       const speechSupported =
         typeof window !== "undefined" && "speechSynthesis" in window;
-      const voices = speechSupported ? await getLoadedSpeechVoices() : [];
+      const voices =
+        !useNativeAndroidTts && speechSupported
+          ? await getLoadedSpeechVoices()
+          : [];
       if (
         speechRunIdRef.current !== runId ||
         sessionIdRef.current !== sessionId ||
@@ -1877,9 +1897,12 @@ export default function PopStudio() {
       const { voiceA, voiceB, singleVoice, hasEnglishVoice } =
         pickBrowserSpeechDuo(voices, activeHosts);
 
-      // Avoid speaking English script with a non-English OS voice (e.g. Dutch nl-NL)
-      const canSpeak = speechSupported && hasEnglishVoice;
-      if (speechSupported && !hasEnglishVoice) {
+      // On Web, still speak with default OS voice if getVoices() hasn't populated yet
+      const canSpeak =
+        !useNativeAndroidTts &&
+        speechSupported &&
+        (hasEnglishVoice || voices.length === 0);
+      if (!useNativeAndroidTts && speechSupported && voices.length > 0 && !hasEnglishVoice) {
         setTtsNotice((prev) =>
           prev
             ? prev.includes("English")
@@ -1915,6 +1938,82 @@ export default function PopStudio() {
         const estimatedMs = Math.max(2400, wordCount * 480);
         const hardMaxMs = Math.max(12_000, wordCount * 950 + 6000);
 
+        const cleanSpoken = (turn.speechText || turn.text)
+          .replace(/<(?:laugh|chuckle)>/gi, "Haha, ")
+          .replace(/<[^>]+>/g, "")
+          .replace(/\|([^|]+)\|/g, "$1")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        if (useNativeAndroidTts) {
+          const voiceOption = getVoiceOption(hostPersona.voice);
+          const nativeRate = Math.max(
+            0.78,
+            Math.min(
+              1.32,
+              voiceOption.browserRate * (hostPersona.speed ?? 1.0),
+            ),
+          );
+          const nativePitch = Math.max(
+            0.74,
+            Math.min(
+              1.35,
+              voiceOption.browserPitch * (hostPersona.pitch ?? 1.0),
+            ),
+          );
+
+          let turnStartMs = performance.now();
+          const progressTimer = window.setInterval(() => {
+            if (speechPausedRef.current) return;
+            const elapsedSec = (performance.now() - turnStartMs) / 1000;
+            setCurrentTime(
+              Math.min(totalEstimatedDuration, elapsedBeforeTurn + elapsedSec),
+            );
+          }, 220);
+
+          try {
+            await speakNativeAndroidTurn({
+              text: cleanSpoken || turn.text,
+              rate: nativeRate,
+              pitch: nativePitch,
+              gender: voiceOption.gender,
+              slotIndex: slot === "A" ? 0 : 1,
+              maxWaitMs: hardMaxMs,
+              onStart: () => {
+                turnStartMs = performance.now();
+              },
+            });
+          } catch {
+            // If native TTS reports an utterance error, wait remaining reading pacing briefly
+            await new Promise((r) =>
+              window.setTimeout(r, Math.min(2600, estimatedMs)),
+            );
+          } finally {
+            window.clearInterval(progressTimer);
+          }
+
+          while (
+            speechPausedRef.current &&
+            speechRunIdRef.current === runId &&
+            sessionIdRef.current === sessionId &&
+            phaseRef.current === "playing-break"
+          ) {
+            await new Promise((r) => window.setTimeout(r, 150));
+          }
+
+          if (
+            i < breakTurns.length - 1 &&
+            speechRunIdRef.current === runId &&
+            sessionIdRef.current === sessionId &&
+            phaseRef.current === "playing-break"
+          ) {
+            await new Promise((r) => window.setTimeout(r, 220));
+          }
+
+          elapsedBeforeTurn += estimatedMs / 1000;
+          continue;
+        }
+
         await new Promise<void>((resolve) => {
           let settled = false;
           let activeElapsedMs = 0;
@@ -1944,11 +2043,6 @@ export default function PopStudio() {
             try {
               // Prevent Chrome stuck-paused speech queue before starting next turn
               window.speechSynthesis.resume();
-              const cleanSpoken = turn.text
-                .replace(/<[^>]+>/g, "")
-                .replace(/\|([^|]+)\|/g, "$1")
-                .replace(/\s+/g, " ")
-                .trim();
               const utterance = new SpeechSynthesisUtterance(cleanSpoken || turn.text);
               const chosenVoice = slot === "A" ? voiceA : voiceB;
               if (chosenVoice) {
@@ -2640,10 +2734,13 @@ export default function PopStudio() {
 
     if (phaseRef.current === "loading-break") return;
 
-    // Pause/Resume cleanly during browser-voice commentary without skipping lines
+    // Pause/Resume cleanly during browser/native-voice commentary without skipping lines
     if (phaseRef.current === "playing-break" && speechTurnIndex !== null) {
       if (isPlayingRef.current) {
         speechPausedRef.current = true;
+        if (hasNativeAndroidTtsBridge()) {
+          stopNativeAndroidTts();
+        }
         if (typeof window !== "undefined" && "speechSynthesis" in window) {
           try {
             window.speechSynthesis.pause();
