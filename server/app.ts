@@ -5,9 +5,10 @@ import http from "node:http";
 import path from "node:path";
 import { fetchAllowlistedPreviewAudio } from "./audioProxy.ts";
 import { lookupDiscArtMetadata } from "./discogs.ts";
-import { lookupPlaylist } from "./itunes.ts";
-import { generateBanterScript } from "./llm.ts";
+import { lookupPlaylist, lookupTrack, searchTracksCatalog } from "./itunes.ts";
+import { generateAutoDjTrackQueries, generateBanterScript } from "./llm.ts";
 import { synthesizeBanterAudio } from "./tts.ts";
+import { enrichTracksWithYoutube, lookupYoutubeMatch } from "./youtube.ts";
 import { sanitizeHostDuo } from "../src/lib/hosts.ts";
 import type {
   BanterLength,
@@ -154,6 +155,163 @@ export async function createPopStudioServer(
     }
   });
 
+  app.post("/api/youtube-match", async (req: Request, res: Response) => {
+    try {
+      const body = req.body as { title?: unknown; artist?: unknown };
+      const title = typeof body?.title === "string" ? body.title.trim().slice(0, 140) : "";
+      const artist = typeof body?.artist === "string" ? body.artist.trim().slice(0, 140) : "";
+
+      if (!title && !artist) {
+        res.status(400).json({ error: "Track title or artist is required." });
+        return;
+      }
+
+      const remoteOrigin = getSafeRemoteApiBase();
+      if (remoteOrigin && !process.env.GEMINI_API_KEY) {
+        const proxied = await proxyJsonPost(remoteOrigin, "/api/youtube-match", {
+          title,
+          artist,
+        });
+        res.status(proxied.status).json(proxied.data);
+        return;
+      }
+
+      const result = await lookupYoutubeMatch(title, artist);
+      res.json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to match YouTube track.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post("/api/search-songs", async (req: Request, res: Response) => {
+    try {
+      const body = req.body as { query?: unknown; limit?: unknown };
+      const query =
+        typeof body?.query === "string" ? body.query.trim().slice(0, 140) : "";
+      const limit =
+        typeof body?.limit === "number" && Number.isFinite(body.limit)
+          ? Math.max(1, Math.min(12, Math.floor(body.limit)))
+          : 6;
+
+      if (!query) {
+        res.json({ tracks: [] });
+        return;
+      }
+
+      const remoteOrigin = getSafeRemoteApiBase();
+      if (remoteOrigin && !process.env.GEMINI_API_KEY) {
+        const proxied = await proxyJsonPost(remoteOrigin, "/api/search-songs", {
+          query,
+          limit,
+        });
+        res.status(proxied.status).json(proxied.data);
+        return;
+      }
+
+      const tracks = await searchTracksCatalog(query, limit);
+      res.json({ tracks });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Song search failed.";
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post("/api/autodj", async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        recentTracks?: Array<{
+          title?: unknown;
+          artist?: unknown;
+          genre?: unknown;
+          year?: unknown;
+        }>;
+        stationName?: unknown;
+        customVibe?: unknown;
+        count?: unknown;
+      };
+
+      const rawRecent = Array.isArray(body?.recentTracks) ? body.recentTracks : [];
+      const recentTracks = rawRecent
+        .slice(-20)
+        .map((item) => ({
+          title: typeof item?.title === "string" ? item.title.trim().slice(0, 120) : "",
+          artist:
+            typeof item?.artist === "string" ? item.artist.trim().slice(0, 120) : "",
+          genre: typeof item?.genre === "string" ? item.genre.trim().slice(0, 60) : "",
+          year: typeof item?.year === "string" ? item.year.trim().slice(0, 12) : "",
+        }))
+        .filter((item) => Boolean(item.title));
+
+      if (recentTracks.length === 0) {
+        res.status(400).json({ error: "At least one track is required for Auto-DJ." });
+        return;
+      }
+
+      const stationName =
+        typeof body?.stationName === "string"
+          ? body.stationName.trim().slice(0, 80)
+          : undefined;
+      const customVibe =
+        typeof body?.customVibe === "string"
+          ? body.customVibe.trim().slice(0, 160)
+          : undefined;
+      const count =
+        typeof body?.count === "number" && Number.isFinite(body.count)
+          ? Math.max(2, Math.min(6, Math.floor(body.count)))
+          : 4;
+
+      const remoteOrigin = getSafeRemoteApiBase();
+      if (remoteOrigin && !process.env.GEMINI_API_KEY) {
+        const proxied = await proxyJsonPost(remoteOrigin, "/api/autodj", {
+          recentTracks,
+          stationName,
+          customVibe,
+          count,
+        });
+        res.status(proxied.status).json(proxied.data);
+        return;
+      }
+
+      const queries = await generateAutoDjTrackQueries({
+        recentTracks,
+        stationName,
+        customVibe,
+        count,
+      });
+
+      const resolved = await Promise.all(
+        queries.map((q, idx) => lookupTrack(q, idx)),
+      );
+
+      const seenKeys = new Set(
+        recentTracks.map(
+          (t) => `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`,
+        ),
+      );
+      const uniqueTracks: Track[] = [];
+      for (const track of resolved) {
+        const key = `${track.title.toLowerCase()}::${track.artist.toLowerCase()}`;
+        if (!track.matched && !track.preview) continue;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        uniqueTracks.push({
+          ...track,
+          id: `autodj-${Date.now()}-${uniqueTracks.length}-${Math.random().toString(36).slice(2, 6)}`,
+        });
+      }
+
+      const enriched = await enrichTracksWithYoutube(uniqueTracks, uniqueTracks.length);
+      res.json({ tracks: enriched });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Auto-DJ lookup failed.";
+      res.status(500).json({ error: message });
+    }
+  });
+
   app.post("/api/break", async (req: Request, res: Response) => {
     try {
       const body = req.body as {
@@ -169,6 +327,7 @@ export async function createPopStudioServer(
         customVibe?: string;
         stationFrequency?: string;
         stationTagline?: string;
+        nonce?: string;
       };
       const prev = body?.prev ?? null;
       const next = body?.next ?? null;
@@ -192,6 +351,10 @@ export async function createPopStudioServer(
         typeof body?.stationTagline === "string"
           ? body.stationTagline.trim().slice(0, 64)
           : undefined;
+      const nonce =
+        typeof body?.nonce === "string" && body.nonce.trim()
+          ? body.nonce.trim().slice(0, 48)
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const kind: BreakKind =
         body?.kind === "intro" || body?.kind === "outro" || body?.kind === "break"
           ? body.kind
@@ -229,13 +392,14 @@ export async function createPopStudioServer(
           customVibe,
           stationFrequency,
           stationTagline,
+          nonce,
         });
         res.status(proxied.status).json(proxied.data);
         return;
       }
 
       const hostSig = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].speed ?? 1}:${hosts[0].pitch ?? 1}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].speed ?? 1}:${hosts[1].pitch ?? 1}:${hosts[1].persona}|${hostFormat}|${banterLength}|${customVibe ?? ""}|${stationFrequency ?? ""}|${stationTagline ?? ""}`;
-      const cacheKey = `${hostSig}|${kind}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${deepDive ? "deep" : "std"}`;
+      const cacheKey = `${nonce}|${hostSig}|${kind}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${next?.requestNote ?? ""}:${deepDive ? "deep" : "std"}`;
       const cached = breakCache.get(cacheKey);
       if (cached && cached.audio) {
         res.json(cached);

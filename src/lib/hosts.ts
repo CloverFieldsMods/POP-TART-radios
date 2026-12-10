@@ -23,9 +23,9 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
     browserPitch: 0.88,
     browserRate: 0.97,
     neuralVoices: [
-      { voice: "en-US-BrianNeural", lang: "en-US" },
-      { voice: "en-US-SteffanNeural", lang: "en-US" },
-      { voice: "en-US-AndrewNeural", lang: "en-US" },
+      { voice: "en-US-GuyNeural", lang: "en-US" },
+      { voice: "en-US-EricNeural", lang: "en-US" },
+      { voice: "en-US-RogerNeural", lang: "en-US" },
     ],
     preferredKeywords: [
       "andrew",
@@ -68,9 +68,9 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
     browserPitch: 1.07,
     browserRate: 1.0,
     neuralVoices: [
-      { voice: "en-US-EmmaNeural", lang: "en-US" },
       { voice: "en-US-AriaNeural", lang: "en-US" },
-      { voice: "en-US-JennyNeural", lang: "en-US" },
+      { voice: "en-US-EmmaNeural", lang: "en-US" },
+      { voice: "en-US-AvaNeural", lang: "en-US" },
     ],
     preferredKeywords: [
       "emma",
@@ -111,9 +111,9 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
     browserPitch: 0.98,
     browserRate: 1.03,
     neuralVoices: [
-      { voice: "en-GB-RyanNeural", lang: "en-GB" },
-      { voice: "en-US-SteffanNeural", lang: "en-US" },
       { voice: "en-US-EricNeural", lang: "en-US" },
+      { voice: "en-US-GuyNeural", lang: "en-US" },
+      { voice: "en-GB-RyanNeural", lang: "en-GB" },
     ],
     preferredKeywords: [
       "ryan",
@@ -203,7 +203,7 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
     neuralVoices: [
       { voice: "en-US-RogerNeural", lang: "en-US" },
       { voice: "en-US-EricNeural", lang: "en-US" },
-      { voice: "en-US-BrianNeural", lang: "en-US" },
+      { voice: "en-US-GuyNeural", lang: "en-US" },
     ],
     preferredKeywords: [
       "roger",

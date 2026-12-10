@@ -315,6 +315,43 @@ async function fetchWikipediaTrackResearch(
   }
 }
 
+function pickRandom<T>(items: T[]): T {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+const CONVERSATION_ANGLES = [
+  "Focus on the rhythm section, bass pocket, and groove handoff between tracks.",
+  "Comment on the vocal tone, hooks, and emotional mood shift for listeners.",
+  "Frame the transition like a late-night FM booth moment with effortless chemistry.",
+  "Highlight the contrast in tempo, atmosphere, or production texture between eras.",
+  "Keep it crisp and spontaneous—react like you just pulled the sleeve off the shelf.",
+  "Spotlight a subtle sonic detail listeners hear in headphones (synth wash, drum snap, guitar chime).",
+  "Play off each other with quick playful warmth and unforced radio momentum.",
+  "Set the scene for driving at night or relaxing with speakers turned up warm.",
+];
+
+function cleanWikiTriviaSnippet(wikiSummary: string | undefined): string | null {
+  if (!wikiSummary) return null;
+  const sentences = wikiSummary
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 22 && s.length < 185);
+  if (sentences.length === 0) return null;
+
+  // Prefer an interesting second or third sentence (studio/release/chart detail) over the dry "X is a song by..." opener
+  const detailSentence =
+    sentences.find((s, idx) => idx > 0 && !/is a song by/i.test(s)) ??
+    sentences[0];
+
+  const leadIns = [
+    "Little studio note on that:",
+    "Fun detail behind this track:",
+    "Worth remembering:",
+    "Backstory check:",
+  ];
+  return `${pickRandom(leadIns)} ${detailSentence}`;
+}
+
 function buildFallbackBanterTurns(
   prev: Track | null,
   next: Track,
@@ -323,112 +360,138 @@ function buildFallbackBanterTurns(
   ctx: PromptContext,
   wikiSummary?: string,
 ): BanterTurn[] {
-  const yearNote = next.year ? ` from ${next.year}` : "";
-  const albumNote = next.album ? ` off "${next.album}"` : "";
-  const genreNote = next.genre ? `${next.genre.toLowerCase()} ` : "";
+  const yearNote = next.year ? ` (${next.year})` : "";
+  const yearPhrase = next.year ? ` out of ${next.year}` : "";
+  const albumNote = next.album ? ` from "${next.album}"` : "";
+  const genreWord = next.genre ? next.genre.toLowerCase() : "studio";
+  const requestShoutout = next.requestNote
+    ? ` Shoutout to our listener request (${next.requestNote}).`
+    : "";
   const station = ctx.stationName || "POP Studio";
   const freqNote = ctx.stationFrequency ? ` on ${ctx.stationFrequency}` : "";
-  const firstSentence = wikiSummary
-    ?.split(/(?<=[.!?])\s+/)
-    .find((s) => s.length > 25 && s.length < 180);
+  const triviaLine = cleanWikiTriviaSnippet(wikiSummary);
 
   if (ctx.hostFormat === "solo") {
     if (!prev) {
+      const soloOpeners = [
+        `You're locked into ${station}${freqNote}. I'm ${hostA.name}, and we're opening tonight's set with "${next.title}" by ${next.artist}${yearPhrase}.${requestShoutout}`,
+        `Welcome back to the booth on ${station}${freqNote}—${hostA.name} here. Let's get things rolling with ${next.artist} and "${next.title}"${yearNote}.${requestShoutout}`,
+        `Good to have you with us on ${station}${freqNote}. I'm ${hostA.name}, cueing up track one right now: "${next.title}" by ${next.artist}${yearNote}.${requestShoutout}`,
+        `Needle's on the wax here at ${station}${freqNote}. ${hostA.name} with you, starting off with a ${genreWord} favorite from ${next.artist}, "${next.title}".${requestShoutout}`,
+      ];
+      const soloFollowups = [
+        `That ${genreWord} groove${albumNote} sets the room temperature right where we want it.`,
+        `Clean production, crisp pocket, and zero skips from bar one.`,
+        `Turn the monitors up a touch for this one—let's let it breathe.`,
+      ];
       return [
-        {
-          host: hostA.name,
-          slot: "A",
-          text: `Welcome to ${station}${freqNote}. I'm ${hostA.name}, and we're kicking off tonight's session with "${next.title}" by ${next.artist}${yearNote}.`,
-        },
+        { host: hostA.name, slot: "A", text: pickRandom(soloOpeners) },
         ...(ctx.banterLength !== "short"
           ? [
               {
                 host: hostA.name,
                 slot: "A" as const,
-                text:
-                  firstSentence ||
-                  `That ${genreNote}groove${albumNote} sets the mood right away. Let's turn it up.`,
+                text: triviaLine || pickRandom(soloFollowups),
               },
             ]
           : []),
       ];
     }
 
+    const soloTransitions = [
+      `That was "${prev.title}" by ${prev.artist} spinning on ${station}.`,
+      `Stepping out of ${prev.artist}'s "${prev.title}"—that track always sits right in the mix.`,
+      `Closing the sleeve on "${prev.title}" from ${prev.artist} right there.`,
+      `Always love hearing "${prev.title}" by ${prev.artist} roll through ${station}.`,
+    ];
+    const soloNextLines = [
+      `Up next, we're moving into "${next.title}" by ${next.artist}${yearPhrase}${albumNote}.${requestShoutout}`,
+      `Keeping the momentum steady with ${next.artist} and "${next.title}"${yearNote}.${requestShoutout} Here it comes.`,
+      `Next on the deck: "${next.title}" from ${next.artist}${albumNote}.${requestShoutout} Stay right there.`,
+      `Switching shades now for "${next.title}" by ${next.artist}${yearPhrase}.${requestShoutout}`,
+    ];
     return [
-      {
-        host: hostA.name,
-        slot: "A",
-        text: `You just heard "${prev.title}" by ${prev.artist} right here on ${station}.`,
-      },
-      {
-        host: hostA.name,
-        slot: "A",
-        text:
-          firstSentence ||
-          `Up next we're sliding straight into "${next.title}" by ${next.artist}${yearNote}${albumNote}. Stay tuned.`,
-      },
+      { host: hostA.name, slot: "A", text: pickRandom(soloTransitions) },
+      { host: hostA.name, slot: "A", text: triviaLine || pickRandom(soloNextLines) },
     ];
   }
 
   if (!prev) {
+    const duoOpeners: Array<[string, string, string, string]> = [
+      [
+        `Welcome to ${station}${freqNote}! I'm ${hostA.name}, kicking off the crate with "${next.title}" by ${next.artist}${yearPhrase}.${requestShoutout}`,
+        `And I'm ${hostB.name}—couldn't pick a better tone-setter than that ${genreWord} feel${albumNote}.`,
+        `Everything locks right in on this studio cut, from the intro bars to the hook.`,
+        `Levels look clean on the board. Let's roll it.`,
+      ],
+      [
+        `You're tuned into ${station}${freqNote} with ${hostA.name} and ${hostB.name}. Starting right off with ${next.artist} and "${next.title}"${yearNote}.${requestShoutout}`,
+        `Honestly, hearing that intro swell in the headphones always gets the show moving immediately.`,
+        `Yeah, the arrangement on "${next.title}" leaves so much space for the vocal to shine.`,
+        `Faders up—let's drop the first record.`,
+      ],
+      [
+        `Live from the ${station} booth${freqNote}, I'm ${hostA.name}. First record out of the sleeve tonight is "${next.title}" by ${next.artist}.${requestShoutout}`,
+        `Good to be in the booth with you, ${hostA.name}—${hostB.name} here, and I've been waiting to spin this one${albumNote}.`,
+        `Wait until that chorus hits on good speakers.`,
+        `All cued up and ready to spin.`,
+      ],
+    ];
+    const [l1, l2, l3, l4] = pickRandom(duoOpeners);
     const base: BanterTurn[] = [
-      {
-        host: hostA.name,
-        slot: "A",
-        text: `Welcome to ${station}${freqNote}! I'm ${hostA.name}, and we're dropping the needle first on "${next.title}" by ${next.artist}${yearNote}.`,
-      },
-      {
-        host: hostB.name,
-        slot: "B",
-        text: `And I'm ${hostB.name}. Such a good way to open the crate—that ${genreNote}vibe${albumNote} always sets the tone.`,
-      },
+      { host: hostA.name, slot: "A", text: l1 },
+      { host: hostB.name, slot: "B", text: l2 },
     ];
     if (ctx.banterLength === "short") return base;
     return [
       ...base,
-      {
-        host: hostA.name,
-        slot: "A",
-        text:
-          firstSentence ||
-          `Everything sits right in the pocket on this pressing, from the rhythm section to the hook.`,
-      },
-      {
-        host: hostB.name,
-        slot: "B",
-        text: `Let's spin it and let the studio speakers breathe.`,
-      },
+      { host: hostA.name, slot: "A", text: triviaLine || l3 },
+      { host: hostB.name, slot: "B", text: l4 },
     ];
   }
 
+  const prevReactions = [
+    `"${prev.title}" by ${prev.artist} has such an unmistakable pocket when it plays back on air.`,
+    `Always love how ${prev.artist} shapes the space on "${prev.title}".`,
+    `That runout on "${prev.title}" by ${prev.artist} gets me every single time.`,
+    `Hard to follow ${prev.artist} after "${prev.title}", honestly—those drums sit so tight.`,
+    `You forget how crisp "${prev.title}" sounds until you hear it back-to-back in the booth.`,
+    `Gotta hand it to ${prev.artist}—"${prev.title}" never ages a day.`,
+  ];
+
+  const nextIntros = [
+    `Right? And gliding from that into "${next.title}" by ${next.artist}${yearPhrase} fits ${station} like a glove.${requestShoutout}`,
+    `True—so let's pivot straight into ${next.artist} and "${next.title}"${yearNote}.${requestShoutout}`,
+    `Wait till you hear how nicely "${next.title}" by ${next.artist}${albumNote} answers that energy.${requestShoutout}`,
+    `Good news is we've got "${next.title}" from ${next.artist}${yearPhrase} sitting right on deck.${requestShoutout}`,
+    `Totally—let's flip the mood slightly with ${next.artist}'s "${next.title}"${yearNote}.${requestShoutout}`,
+    `I've got the perfect follow-up cued: "${next.title}" by ${next.artist}${albumNote}.${requestShoutout}`,
+  ];
+
+  const thirdTurnOptions = [
+    `The ${genreWord} texture on this pressing${albumNote} makes the whole transition breathe.`,
+    `Listen for the low end and vocal phrasing once the verse drops in.`,
+    `It's got that late-session polish where every instrument knows exactly when to step forward.`,
+    `Two very different records on paper, yet they sit together effortlessly.`,
+  ];
+
+  const fourthTurnOptions = [
+    `Tonearm's steady—let's spin "${next.title}".`,
+    `Turning the booth monitors up for this one. Take it away.`,
+    `Ready on deck two, let's roll.`,
+    `Here comes ${next.artist} right now on ${station}.`,
+  ];
+
   const mid: BanterTurn[] = [
-    {
-      host: hostB.name,
-      slot: "B",
-      text: `Man, "${prev.title}" by ${prev.artist} still hits every single time it leaves the platter.`,
-    },
-    {
-      host: hostA.name,
-      slot: "A",
-      text: `Right? And shifting gears into "${next.title}" by ${next.artist}${yearNote} keeps ${station} moving nicely.`,
-    },
+    { host: hostB.name, slot: "B", text: pickRandom(prevReactions) },
+    { host: hostA.name, slot: "A", text: pickRandom(nextIntros) },
   ];
   if (ctx.banterLength === "short") return mid;
 
   return [
     ...mid,
-    {
-      host: hostB.name,
-      slot: "B",
-      text:
-        firstSentence ||
-        `That transition works so well, especially with the ${genreNote}texture${albumNote}.`,
-    },
-    {
-      host: hostA.name,
-      slot: "A",
-      text: `Needle's ready on the next groove, here we go.`,
-    },
+    { host: hostB.name, slot: "B", text: triviaLine || pickRandom(thirdTurnOptions) },
+    { host: hostA.name, slot: "A", text: pickRandom(fourthTurnOptions) },
   ];
 }
 
@@ -442,46 +505,62 @@ function buildFallbackOutroTurns(
   const station = ctx.stationName || "POP Studio";
   const freqNote = ctx.stationFrequency ? ` on ${ctx.stationFrequency}` : "";
   const countNote =
-    trackCount && trackCount > 1 ? ` across ${trackCount} records` : "";
-  const closingLine = prev
-    ? `"${prev.title}" by ${prev.artist} was the perfect closer for ${station}.`
-    : `What a way to wrap up ${station}.`;
+    trackCount && trackCount > 1 ? ` across ${trackCount} tracks` : "";
+  const closingOptions = prev
+    ? [
+        `"${prev.title}" by ${prev.artist} was an easy call to close out ${station}.`,
+        `Letting ${prev.artist}'s "${prev.title}" carry us to the finish felt just right.`,
+        `Hard to imagine a cleaner closer than "${prev.title}" from ${prev.artist}.`,
+      ]
+    : [
+        `What a clean run tonight on ${station}.`,
+        `That wraps up another great crate here at ${station}.`,
+      ];
 
   if (ctx.hostFormat === "solo") {
     return [
       {
         host: hostA.name,
         slot: "A",
-        text: `${closingLine} That brings us to the end of tonight's runout groove${countNote}.`,
+        text: `${pickRandom(closingOptions)} That does it for this session${countNote}.`,
       },
       {
         host: hostA.name,
         slot: "A",
-        text: `I'm ${hostA.name}—thanks for tuning into ${station}${freqNote}. Catch you next broadcast.`,
+        text: `I'm ${hostA.name}—appreciate you spending time with ${station}${freqNote}. Catch you next spin.`,
       },
     ];
   }
+
+  const outroSecond = [
+    `Seriously, that whole set${countNote} flew by faster than expected.`,
+    `Always the best part of the night—putting records end to end with zero rush.`,
+  ];
+  const outroFourth = [
+    `Look after yourselves, and we'll meet you back on ${station} soon.`,
+    `Same booth, fresh crate next time—goodnight!`,
+  ];
 
   return [
     {
       host: hostA.name,
       slot: "A",
-      text: `${closingLine} That brings us to the end of the runout groove.`,
+      text: `${pickRandom(closingOptions)} That brings us to the close of the crate.`,
     },
     {
       host: hostB.name,
       slot: "B",
-      text: `Honestly, that whole set${countNote} flew by in the booth. Nothing beats spinning records start to finish.`,
+      text: pickRandom(outroSecond),
     },
     {
       host: hostA.name,
       slot: "A",
-      text: `Thanks so much for hanging out with ${hostB.name} and me here on ${station}${freqNote}.`,
+      text: `Thanks for hanging out with ${hostB.name} and me on ${station}${freqNote}.`,
     },
     {
       host: hostB.name,
       slot: "B",
-      text: `Keep the deck warm, and we'll catch you on the next broadcast.`,
+      text: pickRandom(outroFourth),
     },
   ];
 }
@@ -560,11 +639,12 @@ export async function generateBanterScript(
 
   const speakerLabel =
     hostFormat === "solo" ? hostA.name : `${hostA.name} and ${hostB.name}`;
+  const angleCue = pickRandom(CONVERSATION_ANGLES);
 
   if (resolvedKind === "outro") {
     const outroPrompt = prev
-      ? `Closing song that just finished: ${formatTrackDescription(prev)}.\nStation / show name: ${showLabel} (${countLabel}).\nWrite the closing Show Outro with ${speakerLabel} thanking listeners and signing off.`
-      : `Station / show name: ${showLabel} (${countLabel}).\nWrite the closing Show Outro with ${speakerLabel} thanking listeners and signing off.`;
+      ? `Closing song that just finished: ${formatTrackDescription(prev)}.\nStation / show name: ${showLabel} (${countLabel}).\nCreative cue: ${angleCue} Vary your opening and sign-off wording so every show ends differently.\nWrite the closing Show Outro with ${speakerLabel} thanking listeners and signing off.`
+      : `Station / show name: ${showLabel} (${countLabel}).\nCreative cue: ${angleCue} Vary your closing wording freshly.\nWrite the closing Show Outro with ${speakerLabel} thanking listeners and signing off.`;
 
     if (!process.env.GEMINI_API_KEY) {
       return {
@@ -584,11 +664,11 @@ export async function generateBanterScript(
     try {
       const response = await withRetry(() =>
         getAi().models.generateContent({
-          model: "gemini-3.1-flash-lite",
+          model: "gemini-4-hydrogen",
           contents: outroPrompt,
           config: {
             systemInstruction: buildSystemPrompt("outro", hostA, hostB, promptCtx),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: "application/json",
             responseSchema: createTurnSchema(hostA, hostB, hostFormat),
           },
@@ -617,10 +697,14 @@ export async function generateBanterScript(
     throw new Error("A next track is required to generate radio banter.");
   }
 
+  const requestLine = next.requestNote?.trim()
+    ? `\nListener Request / Dedication note for this upcoming song: "${next.requestNote.trim().slice(0, 140)}". Mention and shout out this listener request naturally as you introduce "${next.title}".`
+    : "";
+
   const basePrompt =
     resolvedKind === "intro" || !prev
-      ? `Opening the "${showLabel}" broadcast (${countLabel}).\nFirst track up next: ${formatTrackDescription(next)}.\nWrite a warm, lively opening Show Intro with ${speakerLabel} welcoming listeners and introducing this opening song.`
-      : `Station: "${showLabel}".\nJust played: ${formatTrackDescription(prev)}.\nUp next: ${formatTrackDescription(next)}.\nWrite the radio break between these two tracks with ${speakerLabel}.`;
+      ? `Opening the "${showLabel}" broadcast (${countLabel}).\nFirst track up next: ${formatTrackDescription(next)}.${requestLine}\nCreative cue: ${angleCue} Make this intro distinct and spontaneous—never use formulaic catchphrases.\nWrite a warm, lively opening Show Intro with ${speakerLabel} welcoming listeners and introducing this opening song.`
+      : `Station: "${showLabel}".\nJust played: ${formatTrackDescription(prev)}.\nUp next: ${formatTrackDescription(next)}.${requestLine}\nCreative cue: ${angleCue} Make the dialogue fresh and varied from previous breaks—avoid repetitive transitions.\nWrite the radio break between these two tracks with ${speakerLabel}.`;
 
   if (!process.env.GEMINI_API_KEY) {
     const wiki = effectiveDeepDive ? await fetchWikipediaTrackResearch(next) : null;
@@ -649,12 +733,12 @@ export async function generateBanterScript(
         const groundedPrompt = `${basePrompt}\nUse Google Search to uncover one surprising, verified behind-the-scenes recording, production, sampling, or chart fact about "${next.title}" by ${next.artist}, and weave it naturally into ${speakerLabel}'s commentary. Output ONLY a JSON array of {"host": ${speakerEnum}, "text": "..."}.`;
 
         const groundedRes = await getAi().models.generateContent({
-          model: "gemini-3.1-flash-lite",
+          model: "gemini-4-hydrogen",
           contents: groundedPrompt,
           config: {
             systemInstruction: buildSystemPrompt("deep", hostA, hostB, promptCtx),
             tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
 
@@ -691,17 +775,17 @@ export async function generateBanterScript(
 
     const wiki = await fetchWikipediaTrackResearch(next);
     const enrichedPrompt = wiki
-      ? `${basePrompt}\nVerified track research notes:\n${wiki.summary}\nWeave 1–2 concrete details from these notes naturally into ${speakerLabel}'s commentary.`
+      ? `${basePrompt}\nVerified track research notes:\n${wiki.summary}\nWeave 1–2 concrete details from these notes naturally into ${speakerLabel}'s commentary in casual spoken English (do not quote Wikipedia verbatim).`
       : `${basePrompt}\nGive listeners a richer deep-dive look into the songwriting, instrumentation, or production craft behind "${next.title}" by ${next.artist}.`;
 
     try {
       const response = await withRetry(() =>
         getAi().models.generateContent({
-          model: "gemini-3.1-flash-lite",
+          model: "gemini-4-hydrogen",
           contents: enrichedPrompt,
           config: {
             systemInstruction: buildSystemPrompt("deep", hostA, hostB, promptCtx),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: "application/json",
             responseSchema: createTurnSchema(hostA, hostB, hostFormat),
           },
@@ -742,11 +826,11 @@ export async function generateBanterScript(
   try {
     const response = await withRetry(() =>
       getAi().models.generateContent({
-        model: "gemini-3.1-flash-lite",
+        model: "gemini-4-hydrogen",
         contents: basePrompt,
         config: {
           systemInstruction: standardSystemPrompt,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: "application/json",
           responseSchema: createTurnSchema(hostA, hostB, hostFormat),
         },
@@ -763,4 +847,167 @@ export async function generateBanterScript(
       kind: resolvedKind,
     };
   }
+}
+
+export async function generateAutoDjTrackQueries(options: {
+  recentTracks: Array<{ title: string; artist: string; genre?: string; year?: string }>;
+  stationName?: string;
+  customVibe?: string;
+  count?: number;
+}): Promise<string[]> {
+  const recent = options.recentTracks.slice(-14);
+  const count = Math.max(2, Math.min(6, options.count ?? 4));
+  const recentKeys = new Set(
+    recent.map((t) => `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`),
+  );
+
+  const recentListText = recent
+    .map(
+      (t, idx) =>
+        `${idx + 1}. "${t.title}" by ${t.artist}${t.genre ? ` [${t.genre}]` : ""}${t.year ? ` (${t.year})` : ""}`,
+    )
+    .join("\n");
+
+  if (process.env.GEMINI_API_KEY && recent.length > 0) {
+    const vibeAndCrate = `${options.customVibe ?? ""} ${recentListText}`.toLowerCase();
+    const allowsLiveOrCover =
+      /\b(?:live|cover|unplugged|acoustic|remix|tribute)\b/.test(vibeAndCrate);
+    try {
+      const prompt = `You are the Music Director for radio station "${options.stationName || "POP Studio"}".${
+        options.customVibe ? `\nStation vibe: ${options.customVibe}` : ""
+      }\nRecent songs in the broadcast crate:\n${recentListText}\n\nPick ${count} well-known real songs that naturally continue this crate's sound, tempo, and mood without repeating ANY song or artist already listed above.${
+        allowsLiveOrCover
+          ? ""
+          : "\nPick ONLY original studio recordings by the original artist — never suggest live versions, cover versions, tribute recordings, karaoke, acoustic sessions, or remixes."
+      }\nReturn ONLY a JSON array of objects: [{"artist": "...", "title": "..."}].`;
+
+      const response = await withRetry(() =>
+        getAi().models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  artist: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                },
+                required: ["artist", "title"],
+              },
+            },
+          },
+        }),
+      );
+
+      const cleaned = stripCodeFences(response.text ?? "[]");
+      const parsed = JSON.parse(cleaned) as unknown;
+      if (Array.isArray(parsed)) {
+        const queries: string[] = [];
+        for (const row of parsed) {
+          if (
+            row &&
+            typeof row === "object" &&
+            "artist" in row &&
+            "title" in row &&
+            typeof row.artist === "string" &&
+            typeof row.title === "string"
+          ) {
+            const artist = row.artist.trim();
+            const title = row.title.trim();
+            if (!artist || !title) continue;
+            if (
+              !allowsLiveOrCover &&
+              /(?:\(|\[|-\s*)(?:live\b|cover\b|tribute\b|karaoke\b|remix\b|acoustic\b|unplugged\b)/i.test(
+                `${title} ${artist}`,
+              )
+            ) {
+              continue;
+            }
+            const key = `${title.toLowerCase()}::${artist.toLowerCase()}`;
+            if (recentKeys.has(key)) continue;
+            recentKeys.add(key);
+            queries.push(`${artist} - ${title}`);
+          }
+        }
+        if (queries.length > 0) {
+          return queries.slice(0, count);
+        }
+      }
+    } catch {
+      // Fall through to genre/artist seed fallback
+    }
+  }
+
+  const genreRaw = (recent.find((t) => t.genre)?.genre || "pop").toLowerCase();
+  const FALLBACK_CATALOG: Record<string, string[]> = {
+    pop: [
+      "Dua Lipa - Levitating",
+      "The Weeknd - Blinding Lights",
+      "Carly Rae Jepsen - Run Away with Me",
+      "Robyn - Dancing On My Own",
+      "Harry Styles - As It Was",
+      "Tears for Fears - Everybody Wants to Rule the World",
+      "Madonna - Into the Groove",
+      "Charli XCX - 360",
+    ],
+    rnb: [
+      "Sade - Smooth Operator",
+      "Frank Ocean - Pink + White",
+      "SZA - Snooze",
+      "Ginuwine - Pony",
+      "TLC - No Scrubs",
+      "Anderson .Paak - Come Down",
+      "Usher - You Make Me Wanna...",
+      "D'Angelo - Brown Sugar",
+    ],
+    rock: [
+      "Fleetwood Mac - Dreams",
+      "Tame Impala - The Less I Know the Better",
+      "Arctic Monkeys - Do I Wanna Know?",
+      "Talking Heads - This Must Be the Place",
+      "The Strokes - Last Nite",
+      "Queen - Another One Bites the Dust",
+      "Paramore - Ain't It Fun",
+      "David Bowie - Let's Dance",
+    ],
+    electronic: [
+      "Daft Punk - Instant Crush",
+      "Kaytranada - 10%",
+      "Disclosure - Latch",
+      "RÜFÜS DU SOL - Innerbloom",
+      "Justice - D.A.N.C.E.",
+      "Chromeo - Jealous (I Ain't With It)",
+      "Empire of the Sun - Walking on a Dream",
+      "Jungle - Back On 74",
+    ],
+    hiphop: [
+      "OutKast - Ms. Jackson",
+      "A Tribe Called Quest - Electric Relaxation",
+      "Kendrick Lamar - Luther",
+      "Tyler, The Creator - See You Again",
+      "Mac Miller - What's the Use?",
+      "Childish Gambino - Redbone",
+      "De La Soul - Me Myself and I",
+      "Lauryn Hill - Doo Wop (That Thing)",
+    ],
+  };
+
+  let bucket = FALLBACK_CATALOG.pop;
+  if (/r&b|soul|funk|motown/.test(genreRaw)) bucket = FALLBACK_CATALOG.rnb;
+  else if (/rock|alt|indie|punk/.test(genreRaw)) bucket = FALLBACK_CATALOG.rock;
+  else if (/elec|dance|house|synth|disco/.test(genreRaw)) bucket = FALLBACK_CATALOG.electronic;
+  else if (/hip|rap/.test(genreRaw)) bucket = FALLBACK_CATALOG.hiphop;
+
+  const candidates = bucket.filter((entry) => {
+    const [artist, title] = entry.split(" - ");
+    if (!artist || !title) return false;
+    return !recentKeys.has(`${title.toLowerCase()}::${artist.toLowerCase()}`);
+  });
+  const pool = candidates.length >= count ? candidates : [...bucket, ...FALLBACK_CATALOG.pop];
+  const shuffled = [...pool].sort(() => Math.random() - 0.5);
+  return shuffled.slice(0, count);
 }

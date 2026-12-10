@@ -65,6 +65,7 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       customVibe?: string;
       stationFrequency?: string;
       stationTagline?: string;
+      nonce?: string;
     };
 
     const prev = body?.prev ?? null;
@@ -88,6 +89,10 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       typeof body?.stationTagline === "string"
         ? body.stationTagline.trim().slice(0, 64)
         : undefined;
+    const nonce =
+      typeof body?.nonce === "string" && body.nonce.trim()
+        ? body.nonce.trim().slice(0, 48)
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const kind: BreakKind =
       body?.kind === "intro" || body?.kind === "outro" || body?.kind === "break"
         ? body.kind
@@ -111,7 +116,7 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
     }
 
     const hostSig = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].speed ?? 1}:${hosts[0].pitch ?? 1}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].speed ?? 1}:${hosts[1].pitch ?? 1}:${hosts[1].persona}|${hostFormat}|${banterLength}|${customVibe ?? ""}|${stationFrequency ?? ""}|${stationTagline ?? ""}`;
-    const cacheKey = `${hostSig}|${kind}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${deepDive ? "deep" : "std"}`;
+    const cacheKey = `${nonce}|${hostSig}|${kind}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${next?.requestNote ?? ""}:${deepDive ? "deep" : "std"}`;
     const cached = breakCache.get(cacheKey);
     if (cached && cached.audio) {
       sendJson(res, 200, cached);

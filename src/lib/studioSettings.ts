@@ -29,6 +29,7 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   sfxIntroEnabled: true,
   sfxChimeEnabled: true,
   sfxNeedleEnabled: true,
+  youtubeFullSongs: true,
 };
 
 export const VINYL_COLOR_OPTIONS: Array<{
@@ -211,6 +212,7 @@ export function resolveStudioPalette(
 
 const VALID_DECK_MODES = new Set<PlayerDeckMode>([
   "vinyl",
+  "cassette",
   "cd",
   "radio",
   "carplay",
@@ -313,6 +315,10 @@ export function sanitizeStudioSettings(raw: unknown): StudioSettings {
       typeof input.sfxNeedleEnabled === "boolean"
         ? input.sfxNeedleEnabled
         : DEFAULT_STUDIO_SETTINGS.sfxNeedleEnabled,
+    youtubeFullSongs:
+      typeof input.youtubeFullSongs === "boolean"
+        ? input.youtubeFullSongs
+        : DEFAULT_STUDIO_SETTINGS.youtubeFullSongs,
   };
 }
 

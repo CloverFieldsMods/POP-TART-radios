@@ -16,6 +16,7 @@ interface RetroEqualizerCanvasProps {
   reducedMotion: boolean;
   palette?: AlbumPalette;
   styleMode?: EqualizerStyle;
+  externalVolume?: number | null;
 }
 
 const BAND_COUNT = 24;
@@ -47,6 +48,7 @@ export default function RetroEqualizerCanvas({
   reducedMotion,
   palette = DEFAULT_AMBIENT_PALETTE,
   styleMode = "bars",
+  externalVolume = null,
 }: RetroEqualizerCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const captureRef = useRef<AudioCaptureAttachment | null>(null);
@@ -65,6 +67,7 @@ export default function RetroEqualizerCanvas({
     reducedMotion,
     palette,
     styleMode,
+    externalVolume,
   });
   stateRef.current = {
     audioElement,
@@ -76,6 +79,7 @@ export default function RetroEqualizerCanvas({
     reducedMotion,
     palette,
     styleMode,
+    externalVolume,
   };
 
   const drawSingleFrameRef = useRef<(() => void) | null>(null);
@@ -207,6 +211,7 @@ export default function RetroEqualizerCanvas({
         reducedMotion: reduced,
         palette: curPalette,
         styleMode: curStyle,
+        externalVolume: curExternalVolume,
       } = stateRef.current;
 
       const levels = levelsRef.current;
@@ -259,8 +264,12 @@ export default function RetroEqualizerCanvas({
             : nowMs / 1000;
         const seed = hashSeed(`${curTrackId ?? "studio"}:${curGenre}`);
         const volumeFactor =
-          curPhase === "playing-track" && audio
-            ? Math.max(0, Math.min(1, audio.volume))
+          curPhase === "playing-track"
+            ? curExternalVolume !== null && curExternalVolume !== undefined
+              ? Math.max(0, Math.min(1, curExternalVolume))
+              : audio
+                ? Math.max(0, Math.min(1, audio.volume))
+                : 1
             : 1;
 
         for (let b = 0; b < BAND_COUNT; b++) {

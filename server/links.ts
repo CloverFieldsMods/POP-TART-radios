@@ -250,7 +250,7 @@ export function parseMusicLink(rawLine: string): ParsedMusicLink | null {
   }
 
   throw new Error(
-    "Only open.spotify.com and music.apple.com links are supported. For other songs, paste 'Artist - Title' lines.",
+    "Only open.spotify.com and music.apple.com links are supported. For other songs, paste lines containing the song name and artist.",
   );
 }
 

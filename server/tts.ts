@@ -315,6 +315,11 @@ async function runEdgeTtsStream(
   return combined;
 }
 
+const stickyNeuralVoiceByPreset = new Map<
+  string,
+  { voice: string; lang: string }
+>();
+
 async function synthesizeWithEdgeNeuralTts(
   turns: BanterTurn[],
   hostA: HostPersona,
@@ -328,36 +333,71 @@ async function synthesizeWithEdgeNeuralTts(
     text: string,
     persona: HostPersona,
     candidates: Array<{ voice: string; lang: string }>,
+    lockedVoice?: { voice: string; lang: string },
     avoidVoice?: string,
     extraHz = 0,
-  ): Promise<{ buf: Buffer; usedVoice: string }> => {
+  ): Promise<{ buf: Buffer; usedVoice: { voice: string; lang: string } }> => {
     const cleanText = shapeConversationalLine(persona.name, text, false);
     if (!cleanText) {
       throw new Error("Empty speech turn.");
     }
 
-    const ordered = [
-      ...candidates.filter((c) => c.voice !== avoidVoice),
-      ...candidates.filter((c) => c.voice === avoidVoice),
-    ];
-
     const rate = formatEdgeRate(persona.speed ?? 1.0);
     const pitch = formatEdgePitch(persona.pitch ?? 1.0, extraHz);
 
+    // If this host already spoke in this break, NEVER switch to a different voice.
+    // Retry the exact locked voice instead so the host stays consistent line-to-line.
+    if (lockedVoice) {
+      let lastErr: unknown = null;
+      const retryDelays = [350, 800, 1400];
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        try {
+          const buf = await runEdgeTtsStream(
+            cleanText,
+            lockedVoice.voice,
+            lockedVoice.lang,
+            rate,
+            pitch,
+          );
+          return { buf, usedVoice: lockedVoice };
+        } catch (err) {
+          lastErr = err;
+          if (attempt < retryDelays.length) {
+            await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+          }
+        }
+      }
+      throw lastErr ?? new Error("Locked neural voice synthesis failed.");
+    }
+
+    const stickyKey = `${persona.voice}::avoid=${avoidVoice ?? ""}`;
+    const sticky = stickyNeuralVoiceByPreset.get(stickyKey);
+
+    const nonAvoided = candidates.filter((c) => c.voice !== avoidVoice);
+    const avoided = candidates.filter((c) => c.voice === avoidVoice);
+    const orderedBase = [...nonAvoided, ...avoided];
+    const ordered =
+      sticky && orderedBase.some((c) => c.voice === sticky.voice)
+        ? [sticky, ...orderedBase.filter((c) => c.voice !== sticky.voice)]
+        : orderedBase;
+
     let lastErr: unknown = null;
     for (const candidate of ordered) {
-      try {
-        const buf = await runEdgeTtsStream(
-          cleanText,
-          candidate.voice,
-          candidate.lang,
-          rate,
-          pitch,
-        );
-        return { buf, usedVoice: candidate.voice };
-      } catch (err) {
-        lastErr = err;
-        await new Promise((r) => setTimeout(r, 150));
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const buf = await runEdgeTtsStream(
+            cleanText,
+            candidate.voice,
+            candidate.lang,
+            rate,
+            pitch,
+          );
+          stickyNeuralVoiceByPreset.set(stickyKey, candidate);
+          return { buf, usedVoice: candidate };
+        } catch (err) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 300 : 450));
+        }
       }
     }
     throw lastErr ?? new Error("Neural voice synthesis failed.");
@@ -370,8 +410,8 @@ async function synthesizeWithEdgeNeuralTts(
   }
 
   const mp3Buffers: Buffer[] = [];
-  let chosenVoiceA: string | undefined;
-  let chosenVoiceB: string | undefined;
+  let chosenVoiceA: { voice: string; lang: string } | undefined;
+  let chosenVoiceB: { voice: string; lang: string } | undefined;
 
   for (let i = 0; i < turns.length; i++) {
     const turn = turns[i];
@@ -381,7 +421,8 @@ async function synthesizeWithEdgeNeuralTts(
       (turn.slot !== "A" &&
         turn.host.trim().toLowerCase() === hostB.name.toLowerCase());
     const candidates = isB ? optB.neuralVoices : optA.neuralVoices;
-    const avoidVoice = isB ? chosenVoiceA : chosenVoiceB;
+    const lockedVoice = isB ? chosenVoiceB : chosenVoiceA;
+    const avoidVoice = isB ? chosenVoiceA?.voice : chosenVoiceB?.voice;
 
     // Slight pitch offset only if both slots ended up on the exact same voice
     const sameGenderFallback =
@@ -392,6 +433,7 @@ async function synthesizeWithEdgeNeuralTts(
       turn.text,
       persona,
       candidates,
+      lockedVoice,
       avoidVoice,
       extraHz,
     );
@@ -400,7 +442,7 @@ async function synthesizeWithEdgeNeuralTts(
     mp3Buffers.push(buf);
 
     if (i < turns.length - 1) {
-      await new Promise((r) => setTimeout(r, 90));
+      await new Promise((r) => setTimeout(r, 250));
     }
   }
 

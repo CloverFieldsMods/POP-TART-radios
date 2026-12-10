@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Car,
+  CassetteTape,
   Disc,
   Disc3,
   ListMusic,
@@ -163,6 +164,7 @@ const DECK_OPTIONS: Array<{
   Icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
 }> = [
   { id: "vinyl", label: "Vinyl", Icon: Disc3 },
+  { id: "cassette", label: "Cassette", Icon: CassetteTape },
   { id: "cd", label: "CD", Icon: Disc },
   { id: "radio", label: "Radio LCD", Icon: Radio },
   { id: "carplay", label: "CarPlay", Icon: Car },
@@ -310,6 +312,11 @@ export default function PlayerDeckStage({
           <span className="text-[11px] font-medium text-[var(--ps-muted)] truncate max-w-[160px]">
             {vinylAppearance.label}
             {discInfo?.source === "discogs" ? " · Discogs" : ""}
+          </span>
+        )}
+        {deckMode === "cassette" && (
+          <span className="text-[11px] font-mono tabular-nums text-[var(--ps-muted)]">
+            TYPE II · SIDE A · {activeTrackNum}/{totalTrackNum}
           </span>
         )}
         {deckMode === "cd" && (
@@ -531,6 +538,271 @@ export default function PlayerDeckStage({
                   )}
                 </motion.div>
               </AnimatePresence>
+            </div>
+          </motion.div>
+        )}
+
+        {deckMode === "cassette" && (
+          <motion.div
+            key="deck-cassette"
+            initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.98 }}
+            transition={{ duration: 0.2 }}
+            className="relative w-full max-w-[448px] h-[258px] sm:h-[300px] mb-6 flex items-center justify-center"
+          >
+            {/* Ambient Album Glow Behind Deck */}
+            <motion.div
+              aria-hidden="true"
+              className="absolute inset-6 rounded-3xl blur-3xl pointer-events-none"
+              animate={{
+                backgroundColor: glowColor,
+                opacity: isPlaying ? 0.85 : 0.42,
+              }}
+              transition={{ duration: prefersReducedMotion ? 0 : 0.5 }}
+            />
+
+            {/* Brushed Aluminum & Charcoal Analog Cassette Deck Chassis */}
+            <div className="relative w-full max-w-[432px] rounded-2xl border border-white/50 bg-gradient-to-b from-[#2B2B32] via-[#1C1C22] to-[#131318] p-3.5 sm:p-4 shadow-[0_24px_48px_-14px_rgba(10,8,20,0.6),inset_0_1px_0_rgba(255,255,255,0.22)] text-left">
+              {/* Top Deck Bezel & VU / Tape Counter Row */}
+              <div className="flex items-center justify-between gap-2 mb-2.5 px-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono tracking-wider text-white/70">
+                    STUDIO DECK · CrO₂
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5 text-[10px] font-mono tabular-nums">
+                  <span className="text-amber-300/90">
+                    {phase === "playing-break"
+                      ? "MIC"
+                      : isRecordSpinning
+                        ? "PLAY"
+                        : "PAUSE"}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-black/55 border border-white/10 text-amber-200/90">
+                    {formatSec(currentTime)} / {formatSec(duration)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Translucent Acrylic Cassette Transport Well */}
+              <div className="relative rounded-xl border border-white/15 bg-gradient-to-b from-[#0E0E13] to-[#17171F] p-3 sm:p-3.5 shadow-[inset_0_3px_14px_rgba(0,0,0,0.85)]">
+                {/* Physical Cassette Shell */}
+                <div
+                  className="relative rounded-xl border border-white/25 overflow-hidden shadow-[0_10px_24px_rgba(0,0,0,0.65)]"
+                  style={{
+                    background:
+                      "linear-gradient(165deg, #272730 0%, #191920 55%, #121218 100%)",
+                  }}
+                >
+                  {/* Corner Cassette Screws */}
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 left-1.5 w-2 h-2 rounded-full bg-white/20 border border-black/50"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-white/20 border border-black/50"
+                  />
+
+                  {/* Printed Album / Show Label Strip */}
+                  <div
+                    className="mx-3 mt-2.5 rounded-lg border border-black/25 overflow-hidden shadow-inner"
+                    style={{
+                      background: `linear-gradient(135deg, ${palette.accent} 0%, ${palette.eqMid || palette.progressTo} 100%)`,
+                    }}
+                  >
+                    <div className="bg-[#F6F2EA] text-[#1A181D] px-2.5 py-2 flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-md overflow-hidden border border-black/15 bg-black/10 shrink-0 flex items-center justify-center">
+                        {hasArt && currentTrack?.art ? (
+                          <img
+                            src={currentTrack.art}
+                            alt={`${currentTrack.title} cassette label art`}
+                            referrerPolicy="no-referrer"
+                            onError={() => {
+                              if (currentTrack) onArtError(currentTrack.id);
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <CassetteTape
+                            className="w-4 h-4 text-[#1A181D]/60"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[9px] font-mono font-bold tracking-wider text-[#1A181D]/65 uppercase">
+                            SIDE A · {displayFreq}
+                          </span>
+                          <span className="text-[9px] font-mono font-semibold text-[#1A181D]/60 tabular-nums">
+                            {activeTrackNum}/{totalTrackNum}
+                          </span>
+                        </div>
+                        <p className="font-display text-xs sm:text-sm font-bold text-[#141216] truncate leading-tight">
+                          {currentTrack?.title ?? displayStation}
+                        </p>
+                        <p className="text-[10px] font-medium text-[#1A181D]/70 truncate">
+                          {phase === "playing-break" && activeHostName
+                            ? `On Mic: ${activeHostName}`
+                            : currentTrack?.artist ?? displayStation}
+                        </p>
+                      </div>
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="h-1.5 w-full opacity-90"
+                      style={{
+                        background: `linear-gradient(90deg, ${palette.eqLow}, ${palette.eqMid}, ${palette.eqHigh})`,
+                      }}
+                    />
+                  </div>
+
+                  {/* Center Magnetic Tape Window with Dual Spoked Reels */}
+                  <div className="mx-5 my-2.5 rounded-lg border border-white/15 bg-[#0A0A0E] px-4 py-2.5 flex items-center justify-between gap-3 relative overflow-hidden">
+                    {/* Visible Magnetic Tape Bridge */}
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-x-10 top-1/2 -translate-y-1/2 h-2.5 bg-[#1B1312] border-y border-white/10 opacity-85"
+                    />
+
+                    {/* Left Supply Reel (shrinks slightly as tape plays) */}
+                    <div className="relative z-10 w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center shrink-0">
+                      <div
+                        aria-hidden="true"
+                        className="absolute rounded-full bg-[#241816] border border-amber-900/50 transition-all duration-300"
+                        style={{
+                          width: `${Math.round(48 - (progressPercent / 100) * 10)}px`,
+                          height: `${Math.round(48 - (progressPercent / 100) * 10)}px`,
+                        }}
+                      />
+                      <div
+                        className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-full border-2 border-[#E5E2DC] bg-[#18181E] flex items-center justify-center vinyl-rotor ${
+                          isRecordSpinning ? "" : "is-paused"
+                        }`}
+                      >
+                        {[0, 60, 120, 180, 240, 300].map((deg) => (
+                          <span
+                            key={deg}
+                            aria-hidden="true"
+                            className="absolute w-1 h-2 bg-[#E5E2DC]/90 rounded-xs"
+                            style={{
+                              transform: `rotate(${deg}deg) translateY(-10px)`,
+                            }}
+                          />
+                        ))}
+                        <span className="w-3 h-3 rounded-full bg-[#09090D] border border-white/40" />
+                      </div>
+                    </div>
+
+                    {/* Center Tape Window Scale */}
+                    <div className="relative z-10 flex-1 flex flex-col items-center justify-center">
+                      <div className="w-full h-1 rounded-full bg-white/15 overflow-hidden">
+                        <div
+                          className="h-full bg-amber-400/90 transition-[width] duration-150"
+                          style={{ width: `${progressPercent}%` }}
+                        />
+                      </div>
+                      <span className="mt-1.5 text-[9px] font-mono tracking-widest text-white/50">
+                        90 MIN · C-90
+                      </span>
+                    </div>
+
+                    {/* Right Take-up Reel (grows slightly as tape plays) */}
+                    <div className="relative z-10 w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center shrink-0">
+                      <div
+                        aria-hidden="true"
+                        className="absolute rounded-full bg-[#241816] border border-amber-900/50 transition-all duration-300"
+                        style={{
+                          width: `${Math.round(38 + (progressPercent / 100) * 10)}px`,
+                          height: `${Math.round(38 + (progressPercent / 100) * 10)}px`,
+                        }}
+                      />
+                      <div
+                        className={`relative w-8 h-8 sm:w-9 sm:h-9 rounded-full border-2 border-[#E5E2DC] bg-[#18181E] flex items-center justify-center vinyl-rotor ${
+                          isRecordSpinning ? "" : "is-paused"
+                        }`}
+                      >
+                        {[0, 60, 120, 180, 240, 300].map((deg) => (
+                          <span
+                            key={deg}
+                            aria-hidden="true"
+                            className="absolute w-1 h-2 bg-[#E5E2DC]/90 rounded-xs"
+                            style={{
+                              transform: `rotate(${deg}deg) translateY(-10px)`,
+                            }}
+                          />
+                        ))}
+                        <span className="w-3 h-3 rounded-full bg-[#09090D] border border-white/40" />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Trapezoid Magnetic Head Bridge */}
+                  <div className="mx-10 mb-2 h-4 rounded-t-md border border-b-0 border-white/15 bg-[#121217] flex items-center justify-around px-4">
+                    <span className="w-1.5 h-1.5 rounded-full bg-zinc-400/70" />
+                    <span
+                      className={`w-6 h-1.5 rounded-xs transition-colors ${
+                        isRecordSpinning
+                          ? "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.85)]"
+                          : "bg-zinc-600"
+                      }`}
+                    />
+                    <span className="w-1.5 h-1.5 rounded-full bg-zinc-400/70" />
+                  </div>
+                </div>
+              </div>
+
+              {/* Mechanical Tactile Deck Transport Keys */}
+              <div className="mt-2.5 flex items-center justify-between gap-2 px-1">
+                <span className="text-[10px] font-mono text-white/55 truncate">
+                  {displayStation}
+                </span>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onJumpToTrack(Math.max(0, currentIndex - 1))
+                    }
+                    disabled={currentIndex === 0}
+                    aria-label="Rewind to previous track"
+                    className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 disabled:opacity-35 border border-white/15 text-[10px] font-mono font-semibold text-white/85 transition-colors"
+                  >
+                    REW
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onTogglePlayPause}
+                    disabled={phase === "loading-break"}
+                    aria-label={isPlaying ? "Pause cassette" : "Play cassette"}
+                    className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#161318] border border-amber-200/70 text-[10px] font-mono font-bold inline-flex items-center gap-1 transition-colors"
+                  >
+                    {isPlaying ? (
+                      <>
+                        <Pause className="w-3 h-3 fill-current" aria-hidden="true" />
+                        <span>PAUSE</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3 fill-current" aria-hidden="true" />
+                        <span>PLAY</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onSkip}
+                    aria-label="Fast-forward to next track"
+                    className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-[10px] font-mono font-semibold text-white/85 inline-flex items-center gap-1 transition-colors"
+                  >
+                    <span>FF</span>
+                    <SkipForward className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
             </div>
           </motion.div>
         )}

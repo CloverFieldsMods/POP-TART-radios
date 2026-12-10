@@ -7,8 +7,11 @@ export interface Track {
   genre: string;
   art: string | null;
   preview: string | null;
+  youtubeId?: string | null;
+  youtubeCandidates?: string[];
   isLocalFile?: boolean;
   matched?: boolean;
+  requestNote?: string;
 }
 
 export interface PlaylistResponse {
@@ -61,7 +64,7 @@ export type PlaybackPhase =
   | "playing-break"
   | "playing-track";
 
-export type PlayerDeckMode = "vinyl" | "cd" | "radio" | "carplay";
+export type PlayerDeckMode = "vinyl" | "cassette" | "cd" | "radio" | "carplay";
 
 export type StudioThemePreset =
   | "auto"
@@ -105,6 +108,7 @@ export interface StudioSettings {
   sfxIntroEnabled: boolean;
   sfxChimeEnabled: boolean;
   sfxNeedleEnabled: boolean;
+  youtubeFullSongs: boolean;
 }
 
 export interface RecordedMixSegment {
@@ -119,4 +123,15 @@ export interface RecordedMixSegment {
   includeNeedleDrop?: boolean;
   includeTonearmLift?: boolean;
   recordedAt: number;
+}
+
+export interface SavedStation {
+  id: string;
+  name: string;
+  savedAt: number;
+  showName: string;
+  banterMode: BanterMode;
+  tracks: Track[];
+  hosts: HostDuo;
+  settings: StudioSettings;
 }

@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   AudioLines,
   Car,
+  CassetteTape,
   Check,
   Disc,
   Disc3,
@@ -259,10 +260,11 @@ export default function StudioCustomizerModal({
                     <p className="text-xs font-semibold text-[var(--ps-muted)] mb-2">
                       Player Deck Look
                     </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                       {(
                         [
                           { id: "vinyl", label: "Vinyl Deck", desc: "33⅓ RPM & tonearm", Icon: Disc3 },
+                          { id: "cassette", label: "Cassette", desc: "Analog tape deck", Icon: CassetteTape },
                           { id: "cd", label: "CD Player", desc: "Spinning jewel disc", Icon: Disc },
                           { id: "radio", label: "Radio LCD", desc: "FM RDS tuner display", Icon: Radio },
                           { id: "carplay", label: "CarPlay", desc: "In-dash touchscreen", Icon: Car },
@@ -587,6 +589,33 @@ export default function StudioCustomizerModal({
                         />
                       </div>
                     </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-[var(--ps-muted)]">
+                      Full-Song Playback
+                    </p>
+                    <label className="flex items-start justify-between gap-3 p-3 rounded-2xl liquid-glass-subtle cursor-pointer">
+                      <div>
+                        <p className="text-xs font-semibold text-[var(--ps-ink)]">
+                          Full Songs via YouTube
+                        </p>
+                        <p className="text-[11px] text-[var(--ps-muted)] mt-0.5">
+                          Stream full-length matched tracks through the YouTube player instead of 30s previews (local MP3/WAV files always play locally; WAV mix export uses 30s previews or local files)
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={draft.youtubeFullSongs}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            youtubeFullSongs: e.target.checked,
+                          }))
+                        }
+                        className="mt-0.5 w-4 h-4 accent-[var(--ps-accent)] cursor-pointer shrink-0"
+                      />
+                    </label>
                   </div>
 
                   <div className="space-y-2">
