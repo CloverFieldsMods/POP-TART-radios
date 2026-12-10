@@ -21,6 +21,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
+import { curateOrbSmart, searchSongsSmart } from "../lib/apiClient";
 import { vinylSfx } from "../lib/sfx";
 import type { Track } from "../types";
 
@@ -56,15 +57,6 @@ interface OrbDnaSummary {
   genreLabel: string;
   soundLabel: string;
   tempoLabel?: string;
-}
-
-interface OrbCurateApiResponse {
-  tracks: Track[];
-  note: string;
-  stationTitle: string;
-  usedAi?: boolean;
-  dnaSummary?: OrbDnaSummary;
-  error?: string;
 }
 
 const ROUND_LABELS: Array<{ round: 1 | 2 | 3 | 4 | 5; name: string }> = [
@@ -619,16 +611,9 @@ export default function CrateOrbAssistant({
     setIsSearchingFavs(true);
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch("/api/search-songs", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query, limit: 6 }),
-          signal: controller.signal,
-        });
-        if (!res.ok) throw new Error("Search failed");
-        const data = (await res.json()) as { tracks?: Track[] };
+        const found = await searchSongsSmart(query, 6, controller.signal);
         if (!controller.signal.aborted) {
-          setFavSearchResults(Array.isArray(data.tracks) ? data.tracks : []);
+          setFavSearchResults(found);
           setFavDropdownOpen(true);
         }
       } catch {
@@ -861,29 +846,17 @@ export default function CrateOrbAssistant({
     }
 
     try {
-      const response = await fetch("/api/orb-curate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          favoriteSongs: selectedFavorites.map((f) => f.query),
-          mood: effectiveMood,
-          mixFlavor: effectiveFlavor,
-          tempoEnergy,
-          artistDiscovery,
-          count: trackCount,
-          stationName,
-          excludeTitles: nextExclude,
-          matchPillars,
-        }),
+      const data = await curateOrbSmart({
+        favoriteSongs: selectedFavorites.map((f) => f.query),
+        mood: effectiveMood,
+        mixFlavor: effectiveFlavor,
+        tempoEnergy,
+        artistDiscovery,
+        count: trackCount,
+        stationName,
+        excludeTitles: nextExclude,
+        matchPillars,
       });
-
-      const data = (await response.json()) as OrbCurateApiResponse;
-      if (!response.ok || !Array.isArray(data.tracks) || data.tracks.length === 0) {
-        throw new Error(
-          data.error ||
-            "No matching playable tracks turned up for that combo. Try adjusting your scene or direction.",
-        );
-      }
 
       if (isPickAgain) {
         setExcludedHistory(nextExclude);

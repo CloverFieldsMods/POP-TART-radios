@@ -250,13 +250,13 @@ export const DEFAULT_HOST_DUO: HostDuo = [
   {
     name: "Alex",
     persona:
-      "Warm, enthusiastic music nerd who loves production details, studio gear, and behind-the-scenes stories.",
+      "Sharp-eared studio geek and trivia hoarder who lights up over weird recording accidents, drum tones, and liner-note lore—prone to hilarious rabbit holes until Sam reels him back in.",
     voice: "Charon",
   },
   {
     name: "Sam",
     persona:
-      "Witty, relaxed co-host who reacts like a real friend in the booth, asks sharp questions, and brings cultural vibe.",
+      "Quick-witted, deadpan-funny co-host with sharp cultural instincts, affectionate teasing, and vivid slice-of-life stories—keeps Alex grounded and breaks into easy laughs when a joke lands.",
     voice: "Zephyr",
   },
 ];
@@ -265,24 +265,24 @@ export const HOST_DUO_PRESETS: HostDuoPreset[] = [
   {
     id: "alex-sam",
     title: "Alex & Sam",
-    tagline: "Classic warm studio nerds",
+    tagline: "Studio nerds with sharp banter",
     hosts: DEFAULT_HOST_DUO,
   },
   {
     id: "maya-leo",
     title: "Maya & Leo",
-    tagline: "Velvet late-night vinyl Lounge",
+    tagline: "Late-night crate diggers & storytellers",
     hosts: [
       {
         name: "Maya",
         persona:
-          "Soulful late-night crate digger with a poetic ear for basslines, harmonies, and after-hours mood.",
+          "Poetic, razor-smart midnight crate digger with an encyclopedic memory for soul samples, chord changes, and nocturnal stories—dry humor, warm laugh, zero patience for radio clichés.",
         voice: "Kore",
       },
       {
         name: "Leo",
         persona:
-          "Laid-back midnight collector who drops intimate session stories and smooth, unhurried banter.",
+          "Velvet-voiced raconteur who collects obscure session folklore, tour-bus myths, and 2am diner memories—unhurried cadence, sly smirk, always finds the human thread between songs.",
         voice: "Charon",
       },
     ],
@@ -290,18 +290,18 @@ export const HOST_DUO_PRESETS: HostDuoPreset[] = [
   {
     id: "zoe-kai",
     title: "Zoe & Kai",
-    tagline: "Playful indie & pop countdown",
+    tagline: "Chaotic pop-culture besties",
     hosts: [
       {
         name: "Zoe",
         persona:
-          "Sharp, high-energy pop culture watcher who brings infectious excitement, hooks, and playful teasing.",
+          "Unfiltered, whip-smart pop obsessive with hyper-specific observations, iconic lyric callouts, and infectious laughs—teases Kai mercilessly about his guilty-pleasure playlists.",
         voice: "Zephyr",
       },
       {
         name: "Kai",
         persona:
-          "Quick-witted DJ who spotlights clever samples, remixes, and live crowd energy.",
+          "Fast-talking DJ and beat-head who spots clever samples, bizarre chart coincidences, and chaotic concert stories—fires back at Zoe with quick one-liners and shameless enthusiasm.",
         voice: "Puck",
       },
     ],
@@ -309,19 +309,57 @@ export const HOST_DUO_PRESETS: HostDuoPreset[] = [
   {
     id: "devon-priya",
     title: "Devon & Priya",
-    tagline: "Deep-cut music historians",
+    tagline: "Dry-wit vinyl historians",
     hosts: [
       {
         name: "Devon",
         persona:
-          "Grounded album historian obsessed with analog synths, drum machines, and studio folklore.",
+          "Dry-humored analog obsessive who knows which mic was taped to which stairwell in 1977—gruff warmth, sneaky deadpan punchlines, and genuine awe for studio craft.",
         voice: "Fenrir",
       },
       {
         name: "Priya",
         persona:
-          "Insightful music critic who connects scenes, cultural moments, and surprising artist turning points.",
+          "Brilliant cultural critic and storyteller who connects musical revolutions, artist rivalries, and turning points with effortless wit, sharp phrasing, and warm bursts of laughter.",
         voice: "Kore",
+      },
+    ],
+  },
+  {
+    id: "cleo-jude",
+    title: "Cleo & Jude",
+    tagline: "Story-first morning show comedy",
+    hosts: [
+      {
+        name: "Cleo",
+        persona:
+          "Dramatic, hilariously candid storyteller who turns every song into a relatable life confession, laughs easily, and drops unexpectedly sharp cultural takes.",
+        voice: "Zephyr",
+      },
+      {
+        name: "Jude",
+        persona:
+          "Deadpan sidekick with impeccable comedic timing, weird music-history fun facts, and playful skepticism—plays straight man to Cleo until he finally cracks up.",
+        voice: "Puck",
+      },
+    ],
+  },
+  {
+    id: "nora-mateo",
+    title: "Nora & Mateo",
+    tagline: "Cosmopolitan grooves & tour tales",
+    hosts: [
+      {
+        name: "Nora",
+        persona:
+          "World-traveling tastemaker who weaves vivid festival memories, backstage tales, and cross-genre connections with effortless warmth and a sly sense of humor.",
+        voice: "Kore",
+      },
+      {
+        name: "Mateo",
+        persona:
+          "Curious rhythm hunter and percussion nerd who geeks out on basslines, unexpected collaborations, and rhythmic surprises, always bringing upbeat charm and easy laughs.",
+        voice: "Charon",
       },
     ],
   },
@@ -349,7 +387,7 @@ function sanitizeSingleHost(
     typeof candidate?.persona === "string"
       ? candidate.persona.replace(/[\r\n]/g, " ").replace(/\s+/g, " ").trim()
       : "";
-  const persona = (rawPersona || fallback.persona).slice(0, 160);
+  const persona = (rawPersona || fallback.persona).slice(0, 260);
 
   const voice = VALID_VOICES.has(candidate?.voice as HostVoiceName)
     ? (candidate?.voice as HostVoiceName)

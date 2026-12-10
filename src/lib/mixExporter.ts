@@ -5,6 +5,7 @@ import {
   scheduleShowOutro,
   scheduleTonearmLift,
 } from "./sfx";
+import { resolveExportFetchUrl } from "./apiClient";
 import type { RecordedMixSegment } from "../types";
 
 const EXPORT_SAMPLE_RATE = 44_100;
@@ -32,14 +33,7 @@ export interface ExportMixResult {
 }
 
 function resolveFetchUrl(rawUrl: string): string {
-  if (
-    rawUrl.startsWith("blob:") ||
-    rawUrl.startsWith("data:") ||
-    rawUrl.startsWith("/")
-  ) {
-    return rawUrl;
-  }
-  return `/api/audio-proxy?url=${encodeURIComponent(rawUrl)}`;
+  return resolveExportFetchUrl(rawUrl);
 }
 
 function encodeAudioBufferToWav(buffer: AudioBuffer): Blob {

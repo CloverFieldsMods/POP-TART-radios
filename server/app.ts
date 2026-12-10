@@ -130,6 +130,25 @@ export async function createPopStudioServer(
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
+  // Allow Capacitor Android WebView (https://localhost / capacitor://localhost)
+  // and web embeds to talk to a hosted POP Studio API backend.
+  app.use("/api", (req: Request, res: Response, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+    } else {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    }
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.post("/api/playlist", async (req: Request, res: Response) => {
     try {
       const body = req.body as { text?: unknown };
@@ -421,10 +440,13 @@ export async function createPopStudioServer(
       const body = req.body as {
         prev?: Track | null;
         next?: Track | null;
+        upcomingTrack?: Track | null;
+        recentBreaks?: unknown;
         deepDive?: boolean;
         kind?: BreakKind;
         showName?: string;
         trackCount?: number;
+        trackIndex?: number;
         hosts?: HostDuo;
         hostFormat?: HostFormat;
         banterLength?: BanterLength;
@@ -435,6 +457,17 @@ export async function createPopStudioServer(
       };
       const prev = body?.prev ?? null;
       const next = body?.next ?? null;
+      const upcomingTrack =
+        body?.upcomingTrack && typeof body.upcomingTrack.title === "string"
+          ? body.upcomingTrack
+          : null;
+      const recentBreaks = Array.isArray(body?.recentBreaks)
+        ? body.recentBreaks
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim().slice(0, 260))
+            .filter(Boolean)
+            .slice(-4)
+        : [];
       const deepDive = Boolean(body?.deepDive);
       const hosts = sanitizeHostDuo(body?.hosts);
       const hostFormat: HostFormat =
@@ -473,6 +506,10 @@ export async function createPopStudioServer(
         typeof body?.trackCount === "number" && Number.isFinite(body.trackCount)
           ? Math.max(0, Math.min(50, Math.floor(body.trackCount)))
           : undefined;
+      const trackIndex =
+        typeof body?.trackIndex === "number" && Number.isFinite(body.trackIndex)
+          ? Math.max(0, Math.min(200, Math.floor(body.trackIndex)))
+          : undefined;
 
       if (kind !== "outro" && (!next || !next.title)) {
         res
@@ -486,10 +523,13 @@ export async function createPopStudioServer(
         const proxied = await proxyJsonPost(remoteOrigin, "/api/break", {
           prev,
           next,
+          upcomingTrack,
+          recentBreaks,
           deepDive,
           kind,
           showName,
           trackCount,
+          trackIndex,
           hosts,
           hostFormat,
           banterLength,
@@ -514,6 +554,9 @@ export async function createPopStudioServer(
         kind,
         showName,
         trackCount,
+        trackIndex,
+        upcomingTrack,
+        recentBreaks,
         hosts,
         hostFormat,
         banterLength,

@@ -69,17 +69,35 @@ function buildVoiceStylePrompt(persona: HostPersona): string {
   const opt = getVoiceOption(persona.voice);
   const vocalRole =
     opt.gender === "male"
-      ? "Warm natural male FM radio host voice, rich studio close-mic presence"
-      : "Natural warm female FM radio host voice, clear studio close-mic presence";
-  return `${vocalRole}. ${persona.persona} Unhurried, conversational, never stiff or robotic.`;
+      ? "Warm, charismatic male FM radio host voice, intimate studio close-mic presence"
+      : "Warm, charismatic female FM radio host voice, intimate studio close-mic presence";
+  return `${vocalRole}. ${persona.persona} Deliver lines with natural comedic timing, genuine smiles, lively pacing, and unscripted booth chemistry—never stiff or robotic.`;
+}
+
+function stripExpressiveSpeechMarkup(text: string): string {
+  return text
+    .replace(/<(?:laugh|chuckle|gasp|breath|sigh)>/gi, "")
+    .replace(/\|([a-zA-Z-]{1,14})\|/g, "$1")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\s+—\s+/g, ", ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;!?])/g, "$1")
+    .trim();
 }
 
 function shapeConversationalLine(
   speakerName: string,
   text: string,
   withSpeakerPrefix: boolean,
+  allowStudioCues = false,
 ): string {
-  const cleaned = text.replace(/\s+—\s+/g, ", ").replace(/\s+/g, " ").trim();
+  const cleaned = allowStudioCues
+    ? text
+        .replace(/\[[^\]]*\]/g, "")
+        .replace(/\s+—\s+/g, ", ")
+        .replace(/\s+/g, " ")
+        .trim()
+    : stripExpressiveSpeechMarkup(text);
   return withSpeakerPrefix ? `${speakerName}: ${cleaned}` : cleaned;
 }
 
@@ -156,8 +174,9 @@ async function synthesizeWithGeminiStudio(
           role: "user",
           parts: turns.map((turn) => {
             const persona = resolveTurnPersona(turn, hostA, hostB);
+            const rawSpoken = turn.speechText || turn.text;
             return {
-              text: shapeConversationalLine(persona.name, turn.text, true),
+              text: shapeConversationalLine(persona.name, rawSpoken, true, true),
               speechMetadata: {
                 speaker: persona.name,
                 style: buildVoiceStylePrompt(persona),

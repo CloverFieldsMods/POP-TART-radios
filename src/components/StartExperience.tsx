@@ -18,6 +18,9 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
+import heroRadioStudioImg from "../assets/images/hero_radio_studio_1796914406386.jpg";
+import showcaseCassetteDeckImg from "../assets/images/showcase_cassette_deck_1796914406447.jpg";
+import showcaseVinylBoothImg from "../assets/images/showcase_vinyl_booth_1796914408123.jpg";
 import type {
   HostDuo,
   PlayerDeckMode,
@@ -143,8 +146,8 @@ export default function StartExperience({
   if (showExeStartMenu) {
     const hardwareImageSrc =
       studioSettings.deckMode === "cassette"
-        ? "/src/assets/images/showcase_cassette_deck_1796914406447.jpg"
-        : "/src/assets/images/showcase_vinyl_booth_1796914408123.jpg";
+        ? showcaseCassetteDeckImg
+        : showcaseVinylBoothImg;
     const hardwareImageFailed =
       studioSettings.deckMode === "cassette"
         ? cassetteImgFailed
@@ -531,7 +534,7 @@ export default function StartExperience({
           <div className="relative h-56 sm:h-64 w-full bg-[#191624] overflow-hidden">
             {!heroImgFailed ? (
               <img
-                src="/src/assets/images/hero_radio_studio_1796914406386.jpg"
+                src={heroRadioStudioImg}
                 alt="Analog broadcast console, turntable, and studio microphones under warm lamp light"
                 referrerPolicy="no-referrer"
                 onError={() => setHeroImgFailed(true)}
@@ -658,7 +661,7 @@ export default function StartExperience({
               <div className="relative aspect-[16/9] rounded-2xl overflow-hidden bg-black/10">
                 {!vinylImgFailed ? (
                   <img
-                    src="/src/assets/images/showcase_vinyl_booth_1796914408123.jpg"
+                    src={showcaseVinylBoothImg}
                     alt="Colored vinyl record spinning on a precision studio turntable"
                     referrerPolicy="no-referrer"
                     onError={() => setVinylImgFailed(true)}
@@ -708,7 +711,7 @@ export default function StartExperience({
               <div className="relative aspect-[16/9] rounded-2xl overflow-hidden bg-black/10">
                 {!cassetteImgFailed ? (
                   <img
-                    src="/src/assets/images/showcase_cassette_deck_1796914406447.jpg"
+                    src={showcaseCassetteDeckImg}
                     alt="Analog brushed-aluminum stereo cassette deck with visible magnetic tape reels"
                     referrerPolicy="no-referrer"
                     onError={() => setCassetteImgFailed(true)}

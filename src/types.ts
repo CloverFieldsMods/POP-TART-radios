@@ -36,6 +36,7 @@ export interface BanterTurn {
   host: string;
   slot?: "A" | "B";
   text: string;
+  speechText?: string;
 }
 
 export interface BreakSource {

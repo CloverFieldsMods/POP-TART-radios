@@ -21,6 +21,7 @@ import {
   pickBrowserSpeechVoice,
   sanitizeHostDuo,
 } from "../lib/hosts";
+import { previewHostVoiceSmart } from "../lib/apiClient";
 import { vinylSfx } from "../lib/sfx";
 import type { HostDuo, HostFormat, HostVoiceName } from "../types";
 
@@ -225,25 +226,10 @@ export default function HostSelectorModal({
     };
 
     try {
-      const response = await fetch("/api/voice-preview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          host,
-          stationName: stationName.trim() || "POP Studio",
-        }),
-      });
-      if (previewRunRef.current !== runId) return;
-
-      if (!response.ok) {
-        void playBrowserFallback();
-        return;
-      }
-
-      const data = (await response.json()) as {
-        audio?: string | null;
-        mimeType?: string | null;
-      };
+      const data = await previewHostVoiceSmart(
+        host,
+        stationName.trim() || "POP Studio",
+      );
       if (previewRunRef.current !== runId) return;
 
       if (!data.audio) {
@@ -633,12 +619,12 @@ export default function HostSelectorModal({
                         <textarea
                           id={`${inputPrefix}-persona`}
                           rows={3}
-                          maxLength={160}
+                          maxLength={260}
                           value={host.persona}
                           onChange={(e) =>
                             updateHostField(slot, "persona", e.target.value)
                           }
-                          placeholder="Describe how this host talks, reacts, and what music details they notice..."
+                          placeholder="Describe how this host talks, their humor, stories they tell, and quirks..."
                           className="w-full rounded-2xl liquid-glass-control px-3 py-2 text-xs leading-relaxed text-[var(--ps-ink)] placeholder:text-[var(--ps-muted)]/60 resize-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                         />
                       </div>

@@ -41,25 +41,29 @@ interface PromptContext {
   customVibe?: string;
 }
 
-function buildWordBudget(mode: "standard" | "intro" | "outro" | "deep", length: BanterLength, isSolo: boolean): {
+function buildWordBudget(
+  mode: "standard" | "intro" | "outro" | "deep",
+  length: BanterLength,
+  isSolo: boolean,
+): {
   turnsLabel: string;
   wordsLabel: string;
 } {
   if (length === "short") {
     return {
-      turnsLabel: isSolo ? "2 brisk spoken lines" : "2 alternating turns",
-      wordsLabel: "24 and 38 words (a quick punchy drop-in)",
+      turnsLabel: isSolo ? "2 brisk, punchy spoken lines" : "2 to 3 snappy alternating turns",
+      wordsLabel: "28 and 46 words (tight, funny, high-charm drop-in)",
     };
   }
   if (length === "deep" || mode === "deep") {
     return {
-      turnsLabel: isSolo ? "3 to 4 rich spoken lines" : "4 to 5 alternating turns",
-      wordsLabel: "68 and 95 words",
+      turnsLabel: isSolo ? "4 to 5 vivid spoken lines" : "5 to 6 lively alternating turns",
+      wordsLabel: "85 and 128 words",
     };
   }
   return {
-    turnsLabel: isSolo ? "3 natural spoken lines" : "4 alternating turns",
-    wordsLabel: mode === "intro" ? "48 and 68 words" : "45 and 65 words",
+    turnsLabel: isSolo ? "3 to 4 natural spoken lines" : "4 to 5 dynamic alternating turns",
+    wordsLabel: mode === "intro" ? "60 and 88 words" : "58 and 90 words",
   };
 }
 
@@ -88,21 +92,31 @@ function buildSystemPrompt(
     : `"${hostA.name}" | "${hostB.name}"`;
   const { turnsLabel, wordsLabel } = buildWordBudget(mode, ctx.banterLength, isSolo);
   const hostModeDesc = isSolo
-    ? `a solo DJ on ${stationLabel}${freqSuffix}`
-    : `two warm, unscripted-sounding radio co-hosts on ${stationLabel}${freqSuffix}`;
+    ? `a razor-sharp, charismatic solo DJ on ${stationLabel}${freqSuffix}`
+    : `two razor-sharp, genuinely funny, fiercely distinct radio co-hosts on ${stationLabel}${freqSuffix} who have real chemistry like longtime best friends in a live studio booth`;
+
+  const craftRules = `
+Craft, Humor & Storytelling Rules:
+- Sound 100% unscripted and alive: use contractions ("we're", "didn't", "that's", "you're"), interruptions ("—"), varied turn lengths (mix a quick 3-5 word reaction like "Wait, hold on—seriously?" with a vivid 20-word story), and genuine conversational momentum.
+- Personality contrast is everything: lean HARD into each host's specific persona, blind spots, teasing dynamic, and humor style. Don't make them agree politely on every line—have them lovingly roast each other, finish each other's jokes, push back playfully, or get unexpectedly nerdy.
+- Tell occasional mini-stories & real human moments: weave in either a juicy, true behind-the-record anecdote (studio accident, bizarre inspiration, lyric quirk, sample lineage) OR a hyper-specific, relatable slice-of-life micro-story ("I once tried to sing that falsetto in traffic...", "This is strictly 1am rainy-windshield music...").
+- Add natural laughs & warmth where earned: occasional genuine chuckles ("Haha, okay fair—", "Wait, don't laugh, but..."), playful astonishment, or self-deprecating honesty. Never force a joke if a sharp observation hits harder.
+- STRICTLY BANNED clichés: never use "Coming up next", "Did you know", "Without further ado", "Sit back and relax", "Pure magic", "Timeless classic", "Speaking of...", "That never gets old", "Take it away", or "Let is".
+- Dual text formatting:
+  * "text": clean, crisp spoken dialogue for reading on screen and standard TTS. Use natural words like "Haha," or "Wait—" and NEVER include brackets [laughs], XML tags <laugh>, pipes |mhm|, asterisks, markdown, or emojis.
+  * "speechText" (optional, for expressive studio voice synthesis): the same line, optionally adding ONLY these exact voice cues sparingly where genuinely natural: <laugh>, <gasp>, <breath>, |yeah|, |mhm|, |oh| (max 1-2 cues across the whole break—never spam them). Example: {"host": "${hostA.name}", "text": "Haha, wait—you seriously didn't know that?", "speechText": "<laugh> Wait—you seriously didn't know that?"}.`;
 
   if (mode === "intro") {
     return `You are writing the live opening Show Intro for ${stationLabel}${freqSuffix} featuring ${hostModeDesc}:
 ${roster}
 ${taglineLine}${customDirection}
 
-Voice & Style Rules:
-1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}. Stay true to the host personality and vibe.
+Segment Goal:
+1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}.
 2. Total length MUST be between ${wordsLabel}.
-3. Welcome listeners to ${stationLabel}${freqSuffix}, hint at the vibe of the show, and smoothly introduce the opening record.
-4. Sound genuinely human when read aloud: use clean natural contractions ("we're", "it's", "let's", "you're"), conversational phrasing, commas, and varied pacing. Never write "Let is" or sound like a stiff announcer.
-5. Write clean spoken dialogue ONLY. Never include stage directions, brackets like [laughs], asterisks, markdown, or emojis.
-6. Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "..."}.`;
+3. Open with personality—maybe mid-thought, sharing a tiny booth joke, setting the scene, or teasing a story—welcome listeners to ${stationLabel}${freqSuffix}, and drop smoothly into the opening track.
+${craftRules}
+Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "...", "speechText": "..."}.`;
   }
 
   if (mode === "outro") {
@@ -110,40 +124,39 @@ Voice & Style Rules:
 ${roster}
 ${taglineLine}${customDirection}
 
-Voice & Style Rules:
-1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}. Stay true to the host personality and vibe.
+Segment Goal:
+1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}.
 2. Total length MUST be between ${wordsLabel}.
-3. Briefly reflect on the closing track that just finished, nod to ${stationLabel}, thank listeners for tuning in, and give a warm radio sign-off.
-4. Sound genuinely human when read aloud: use clean natural contractions ("that's", "we've", "it's", "see you"), conversational warmth, and zero stiff presenter clichés. Never write "Let is".
-5. Write clean spoken dialogue ONLY. Never include stage directions, brackets like [laughs], asterisks, markdown, or emojis.
-6. Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "..."}.`;
+3. React to the closing track, land one memorable final laugh or callback to the session's vibe, thank listeners warmly without sounding canned, and sign off from ${stationLabel}.
+${craftRules}
+Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "...", "speechText": "..."}.`;
   }
 
   if (mode === "deep") {
-    return `You are writing a "Deep Dive" segment on ${stationLabel}${freqSuffix} featuring ${hostModeDesc}:
+    return `You are writing a captivating "Deep Dive" story segment on ${stationLabel}${freqSuffix} featuring ${hostModeDesc}:
 ${roster}
 ${taglineLine}${customDirection}
 
-Voice & Style Rules:
-1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}. Stay true to the host voice and personality.
-2. Total length MUST be between ${wordsLabel} so there is room for one rich, specific insight without dragging.
-3. Use real facts from the provided research notes or Google Search results, weaving 1–2 concrete details (studio gear, producer, sample, recording location, chart story, or songwriting quirk) naturally into casual radio talk.
-4. Sound genuinely human when read aloud: use contractions, natural reactions, varied pacing, and zero stiff presenter clichés. Never include stage directions, brackets, asterisks, markdown, or emojis.
-5. Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "..."}.`;
+Segment Goal:
+1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}.
+2. Total length MUST be between ${wordsLabel} so there's room for real storytelling, reactions, and humor without dragging.
+3. Tell a genuinely surprising, specific story from the provided research notes or Google Search results (a studio accident, weird gear trick, lyric backstory, sample mystery, or cultural turning point) like two excited friends sharing booth lore—never like reading an encyclopedia.
+${craftRules}
+Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "...", "speechText": "..."}.`;
   }
 
-  return `You are writing natural, unscripted-sounding live radio commentary on ${stationLabel}${freqSuffix} featuring ${hostModeDesc}:
+  return `You are writing witty, human, unscripted-sounding live radio commentary on ${stationLabel}${freqSuffix} featuring ${hostModeDesc}:
 ${roster}
 ${taglineLine}${customDirection}
 
-Voice & Style Rules:
-1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}. Stay true to the host personality and dynamic.
+Segment Goal:
+1. Write ${turnsLabel}${isSolo ? ` by ${hostA.name}` : ` between ${hostA.name} and ${hostB.name}`}.
 2. Total length MUST be between ${wordsLabel}.
-3. Sound genuinely human when read aloud: use clean natural contractions ("it's", "you've", "didn't", "let's"), conversational reactions, commas, and varied sentence lengths. Never write "Let is" or sound like a stiff announcer. Avoid clichés like "Coming up next is..." or "Did you know...".
-4. Write clean spoken dialogue ONLY. Never include stage directions, brackets like [laughs], asterisks, markdown, or emojis.
-5. Only state music history facts you are genuinely confident are true. Otherwise talk about the groove, vocals, mood, or era.
-6. If a previous track is provided, briefly react to what just played and smoothly introduce the next track. If there is no previous track, open the show warmly and introduce the opening song.
-7. Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "..."}.`;
+3. Follow the creative direction cue for this break—make every break feel structurally fresh (sometimes a mini-story, sometimes playful teasing and a laugh, sometimes a sharp musical insight or friendly debate).
+4. Only state music-history facts you are genuinely confident are true (or that appear in the provided research notes). Otherwise lean on the groove, lyrics, emotional whiplash, cultural moment, or a relatable booth story.
+5. If a previous track is provided, react to it organically and bridge into the next track without clunky announcer transitions.
+${craftRules}
+Output ONLY a JSON array of objects with shape {"host": ${speakerEnum}, "text": "...", "speechText": "..."}.`;
 }
 
 function stripCodeFences(raw: string): string {
@@ -175,6 +188,45 @@ function sanitizeSourceUrl(raw: unknown): string | null {
   }
 }
 
+function cleanDisplayDialogueText(raw: string): string {
+  return raw
+    .replace(/<(?:laugh|chuckle|gasp|breath|sigh)>/gi, "")
+    .replace(/\|([a-zA-Z-]{1,12})\|/g, "$1")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\*[^*]*\*/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;!?])/g, "$1")
+    .trim();
+}
+
+function cleanStudioSpeechText(raw: string, fallbackDisplay: string): string | undefined {
+  const source = raw.trim();
+  if (!source) return undefined;
+
+  const cleaned = source
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\*[^*]*\*/g, "")
+    .replace(/<(?!\/?(?:laugh|gasp|breath)\b)[^>]*>/gi, "")
+    .replace(/<(chuckle|sigh)>/gi, "<breath>")
+    .replace(/\|([^|]{1,18})\|/g, (_m, inner: string) => {
+      const token = inner.trim().toLowerCase();
+      return token === "yeah" ||
+        token === "mhm" ||
+        token === "oh" ||
+        token === "uh-huh" ||
+        token === "right"
+        ? `|${token}|`
+        : inner.trim();
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleaned || cleaned === fallbackDisplay) {
+    return undefined;
+  }
+  return cleaned;
+}
+
 function sanitizeTurns(
   rawText: string,
   hostA: HostPersona,
@@ -200,19 +252,23 @@ function sanitizeTurns(
       "text" in item &&
       typeof item.text === "string"
     ) {
-      const cleanText = item.text
-        .replace(/\[[^\]]*\]/g, "")
-        .replace(/\*[^*]*\*/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
-
+      const cleanText = cleanDisplayDialogueText(item.text);
       if (!cleanText) continue;
+
+      const rawSpeech =
+        "speechText" in item && typeof item.speechText === "string"
+          ? item.speechText
+          : "";
+      const speechText = rawSpeech
+        ? cleanStudioSpeechText(rawSpeech, cleanText)
+        : undefined;
 
       if (hostFormat === "solo") {
         sanitized.push({
           host: hostA.name,
           slot: "A",
           text: cleanText,
+          ...(speechText ? { speechText } : {}),
         });
         continue;
       }
@@ -232,6 +288,7 @@ function sanitizeTurns(
         host: slot === "A" ? hostA.name : hostB.name,
         slot,
         text: cleanText,
+        ...(speechText ? { speechText } : {}),
       });
     }
   }
@@ -263,11 +320,22 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
   throw lastError;
 }
 
+const wikiResearchCache = new Map<
+  string,
+  { summary: string; sources: BreakSource[] } | null
+>();
+
 async function fetchWikipediaTrackResearch(
   track: Track,
+  timeoutMs = 2400,
 ): Promise<{ summary: string; sources: BreakSource[] } | null> {
+  const primaryArtist = track.artist.split(/,|&|\bfeat\.?\b/i)[0].trim();
+  const cacheKey = `${track.title.toLowerCase()}::${primaryArtist.toLowerCase()}`;
+  if (wikiResearchCache.has(cacheKey)) {
+    return wikiResearchCache.get(cacheKey) ?? null;
+  }
+
   try {
-    const primaryArtist = track.artist.split(/,|&|\bfeat\.?\b/i)[0].trim();
     const query = `${track.title} ${primaryArtist} song`;
     const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
       query,
@@ -275,7 +343,7 @@ async function fetchWikipediaTrackResearch(
 
     const searchRes = await fetch(searchUrl, {
       headers: { "User-Agent": "POPStudio/1.0" },
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!searchRes.ok) return null;
 
@@ -283,14 +351,17 @@ async function fetchWikipediaTrackResearch(
       query?: { search?: Array<{ title?: string }> };
     };
     const chosen = searchData.query?.search?.[0]?.title;
-    if (!chosen) return null;
+    if (!chosen) {
+      wikiResearchCache.set(cacheKey, null);
+      return null;
+    }
 
     const summaryUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(
       chosen.replace(/ /g, "_"),
     )}`;
     const sumRes = await fetch(summaryUrl, {
       headers: { "User-Agent": "POPStudio/1.0" },
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!sumRes.ok) return null;
 
@@ -302,14 +373,23 @@ async function fetchWikipediaTrackResearch(
 
     const extract = sumData.extract?.trim();
     const pageUrl = sanitizeSourceUrl(sumData.content_urls?.desktop?.page);
-    if (!extract) return null;
+    if (!extract) {
+      wikiResearchCache.set(cacheKey, null);
+      return null;
+    }
 
-    return {
-      summary: extract.slice(0, 750),
+    const result = {
+      summary: extract.slice(0, 850),
       sources: pageUrl
         ? [{ title: sumData.title || chosen, url: pageUrl }]
         : [],
     };
+    if (wikiResearchCache.size > 120) {
+      const oldest = wikiResearchCache.keys().next().value;
+      if (oldest) wikiResearchCache.delete(oldest);
+    }
+    wikiResearchCache.set(cacheKey, result);
+    return result;
   } catch {
     return null;
   }
@@ -320,17 +400,20 @@ function pickRandom<T>(items: T[]): T {
 }
 
 const CONVERSATION_ANGLES = [
-  "Focus on the rhythm section, bass pocket, and groove handoff between tracks.",
-  "Comment on the vocal tone, hooks, and emotional mood shift for listeners.",
-  "Frame the transition like a late-night FM booth moment with effortless chemistry.",
-  "Highlight the contrast in tempo, atmosphere, or production texture between eras.",
-  "Keep it crisp and spontaneous—react like you just pulled the sleeve off the shelf.",
-  "Spotlight a subtle sonic detail listeners hear in headphones (synth wash, drum snap, guitar chime).",
-  "Play off each other with quick playful warmth and unforced radio momentum.",
-  "Set the scene for driving at night or relaxing with speakers turned up warm.",
+  "ARCHETYPE — STUDIO LORE & STORY: Tell a specific, surprising behind-the-scenes story or little-known origin detail about the track like you're sharing juicy studio gossip. Have the co-host react with genuine surprise or a laugh.",
+  "ARCHETYPE — RELATABLE MICRO-STORY: Spark a short, funny, hyper-specific slice-of-life story triggered by the track's vibe (a late-night drive, terrible karaoke, blasting it in headphones on the train, getting ready too fast) and riff off each other with a warm laugh.",
+  "ARCHETYPE — PLAYFUL ROAST & CHEMISTRY: Start with affectionate teasing or catching the co-host in a funny music confession (a guilty-pleasure lyric, air-drumming in the booth, overanalyzing a snare drum), laugh together, and pivot cleanly into the song.",
+  "ARCHETYPE — SMART SONIC THREAD: Spot a clever musical connection between what just played and what's coming up—an unexpected tempo shift, emotional whiplash, bassline lineage, or production trick—explained with wit instead of textbook jargon.",
+  "ARCHETYPE — FRIENDLY HOT TAKE: Drop a sharp, slightly spicy or playful opinion about the artist, bridge, or era ('Unpopular opinion, the pre-chorus clears the chorus here') so the co-host pushes back with humor before agreeing to spin it.",
+  "ARCHETYPE — CINEMATIC SCENE-SETTER: Paint a vivid 1-sentence mental movie scene for where this exact song belongs (neon diner at 1am, windows-down coastal highway, Sunday coffee spill), trade a quick joke, and roll the track.",
+  "ARCHETYPE — LYRIC OR INSTRUMENT SPOTLIGHT: Zero in on one unforgettable lyric, vocal crack, synth swell, or drum fill that hits way harder than people give it credit for, with natural back-and-forth enthusiasm.",
+  "ARCHETYPE — COLD-OPEN IN PROGRESS: Start mid-laugh or mid-thought as if the studio mics just faded up during an off-air debate about the song or artist, then bring the listener in smoothly.",
 ];
 
-function cleanWikiTriviaSnippet(wikiSummary: string | undefined): string | null {
+function cleanWikiTriviaSnippet(
+  wikiSummary: string | undefined,
+  trackTitle?: string,
+): string | null {
   if (!wikiSummary) return null;
   const sentences = wikiSummary
     .split(/(?<=[.!?])\s+/)
@@ -338,18 +421,28 @@ function cleanWikiTriviaSnippet(wikiSummary: string | undefined): string | null 
     .filter((s) => s.length > 22 && s.length < 185);
   if (sentences.length === 0) return null;
 
-  // Prefer an interesting second or third sentence (studio/release/chart detail) over the dry "X is a song by..." opener
   const detailSentence =
+    sentences.find(
+      (s, idx) =>
+        idx > 0 &&
+        !/is a song by|was released as|reached number/i.test(s),
+    ) ??
     sentences.find((s, idx) => idx > 0 && !/is a song by/i.test(s)) ??
     sentences[0];
 
+  const conversationalDetail = detailSentence
+    .replace(/^The song was /i, "apparently it was ")
+    .replace(/^It was /i, "it was ")
+    .replace(/^The track was /i, "the track was ");
+
+  const titlePrefix = trackTitle ? ` on "${trackTitle}"` : "";
   const leadIns = [
-    "Little studio note on that:",
-    "Fun detail behind this track:",
-    "Worth remembering:",
-    "Backstory check:",
+    `Wait, random backstory${titlePrefix}—`,
+    `Fun studio lore I still love${titlePrefix}:`,
+    `Wild liner-note detail${titlePrefix}:`,
+    `Little behind-the-scenes gem:`,
   ];
-  return `${pickRandom(leadIns)} ${detailSentence}`;
+  return `${pickRandom(leadIns)} ${conversationalDetail}`;
 }
 
 function buildFallbackBanterTurns(
@@ -362,30 +455,34 @@ function buildFallbackBanterTurns(
 ): BanterTurn[] {
   const yearNote = next.year ? ` (${next.year})` : "";
   const yearPhrase = next.year ? ` out of ${next.year}` : "";
-  const albumNote = next.album ? ` from "${next.album}"` : "";
-  const genreWord = next.genre ? next.genre.toLowerCase() : "studio";
+  const albumNote = next.album ? ` off "${next.album}"` : "";
+  const genreWord = next.genre ? next.genre.toLowerCase() : "late-night";
   const requestShoutout = next.requestNote
-    ? ` Shoutout to our listener request (${next.requestNote}).`
+    ? ` Big shoutout to our listener request—"${next.requestNote}".`
     : "";
   const station = ctx.stationName || "POP Studio";
   const freqNote = ctx.stationFrequency ? ` on ${ctx.stationFrequency}` : "";
-  const triviaLine = cleanWikiTriviaSnippet(wikiSummary);
+  const triviaLine = cleanWikiTriviaSnippet(wikiSummary, next.title);
 
   if (ctx.hostFormat === "solo") {
     if (!prev) {
       const soloOpeners = [
-        `You're locked into ${station}${freqNote}. I'm ${hostA.name}, and we're opening tonight's set with "${next.title}" by ${next.artist}${yearPhrase}.${requestShoutout}`,
-        `Welcome back to the booth on ${station}${freqNote}—${hostA.name} here. Let's get things rolling with ${next.artist} and "${next.title}"${yearNote}.${requestShoutout}`,
-        `Good to have you with us on ${station}${freqNote}. I'm ${hostA.name}, cueing up track one right now: "${next.title}" by ${next.artist}${yearNote}.${requestShoutout}`,
-        `Needle's on the wax here at ${station}${freqNote}. ${hostA.name} with you, starting off with a ${genreWord} favorite from ${next.artist}, "${next.title}".${requestShoutout}`,
+        `You're locked into ${station}${freqNote}—I'm ${hostA.name}, and I'm already grinning because we're kicking off with "${next.title}" by ${next.artist}${yearPhrase}.${requestShoutout}`,
+        `Mics are hot at ${station}${freqNote}. ${hostA.name} with you, and honestly I almost started the show with a quiet ballad before coming to my senses—here's ${next.artist} and "${next.title}"${yearNote}.${requestShoutout}`,
+        `Welcome to ${station}${freqNote}, I'm ${hostA.name}. First record out of the sleeve tonight is "${next.title}" by ${next.artist}${yearNote}, which is undefeated for getting a room moving.${requestShoutout}`,
       ];
       const soloFollowups = [
-        `That ${genreWord} groove${albumNote} sets the room temperature right where we want it.`,
-        `Clean production, crisp pocket, and zero skips from bar one.`,
-        `Turn the monitors up a touch for this one—let's let it breathe.`,
+        `That ${genreWord} pocket${albumNote} has zero business sounding this clean from bar one.`,
+        `Haha, I swear I listen to the first ten seconds of this twice every time I cue it up.`,
+        `Monitors up a notch—let's drop the needle.`,
       ];
       return [
-        { host: hostA.name, slot: "A", text: pickRandom(soloOpeners) },
+        {
+          host: hostA.name,
+          slot: "A",
+          text: pickRandom(soloOpeners),
+          speechText: undefined,
+        },
         ...(ctx.banterLength !== "short"
           ? [
               {
@@ -399,16 +496,14 @@ function buildFallbackBanterTurns(
     }
 
     const soloTransitions = [
-      `That was "${prev.title}" by ${prev.artist} spinning on ${station}.`,
-      `Stepping out of ${prev.artist}'s "${prev.title}"—that track always sits right in the mix.`,
-      `Closing the sleeve on "${prev.title}" from ${prev.artist} right there.`,
-      `Always love hearing "${prev.title}" by ${prev.artist} roll through ${station}.`,
+      `That was "${prev.title}" by ${prev.artist} on ${station}—still catches me off guard how hard that chorus hits.`,
+      `Closing the sleeve on ${prev.artist}'s "${prev.title}". Always feels like the room temperature changes right when those drums fade.`,
+      `Okay, full confession: I definitely mouthed every word of "${prev.title}" while the red light was off.`,
     ];
     const soloNextLines = [
-      `Up next, we're moving into "${next.title}" by ${next.artist}${yearPhrase}${albumNote}.${requestShoutout}`,
-      `Keeping the momentum steady with ${next.artist} and "${next.title}"${yearNote}.${requestShoutout} Here it comes.`,
-      `Next on the deck: "${next.title}" from ${next.artist}${albumNote}.${requestShoutout} Stay right there.`,
-      `Switching shades now for "${next.title}" by ${next.artist}${yearPhrase}.${requestShoutout}`,
+      `Up next, we're pivoting to "${next.title}" by ${next.artist}${yearPhrase}${albumNote}.${requestShoutout}`,
+      `Keeping the streak alive with ${next.artist} and "${next.title}"${yearNote}.${requestShoutout} Listen closely to this intro.`,
+      `Next on the turntable: "${next.title}" from ${next.artist}${albumNote}.${requestShoutout} Let's roll it.`,
     ];
     return [
       { host: hostA.name, slot: "A", text: pickRandom(soloTransitions) },
@@ -417,82 +512,125 @@ function buildFallbackBanterTurns(
   }
 
   if (!prev) {
-    const duoOpeners: Array<[string, string, string, string]> = [
+    const duoOpeners: Array<Array<{ slot: "A" | "B"; text: string; speechText?: string }>> = [
       [
-        `Welcome to ${station}${freqNote}! I'm ${hostA.name}, kicking off the crate with "${next.title}" by ${next.artist}${yearPhrase}.${requestShoutout}`,
-        `And I'm ${hostB.name}—couldn't pick a better tone-setter than that ${genreWord} feel${albumNote}.`,
-        `Everything locks right in on this studio cut, from the intro bars to the hook.`,
-        `Levels look clean on the board. Let's roll it.`,
+        {
+          slot: "A",
+          text: `Welcome to ${station}${freqNote}! I'm ${hostA.name}, and I've been arguing with ${hostB.name} off-air for five minutes about our opener.`,
+          speechText: `<breath> Welcome to ${station}${freqNote}! I'm ${hostA.name}, and I've been arguing with ${hostB.name} off-air for five minutes about our opener.`,
+        },
+        {
+          slot: "B",
+          text: `Haha, I wasn't arguing, I was gently reminding you that "${next.title}" by ${next.artist}${yearPhrase} wins every time.${requestShoutout}`,
+          speechText: `<laugh> I wasn't arguing, |yeah| I was gently reminding you that "${next.title}" by ${next.artist}${yearPhrase} wins every time.${requestShoutout}`,
+        },
+        {
+          slot: "A",
+          text: triviaLine || `Fair point—that ${genreWord} groove${albumNote} earns its spot in ten seconds flat.`,
+        },
+        {
+          slot: "B",
+          text: `Red light's on, levels are clean—let's drop the first record.`,
+        },
       ],
       [
-        `You're tuned into ${station}${freqNote} with ${hostA.name} and ${hostB.name}. Starting right off with ${next.artist} and "${next.title}"${yearNote}.${requestShoutout}`,
-        `Honestly, hearing that intro swell in the headphones always gets the show moving immediately.`,
-        `Yeah, the arrangement on "${next.title}" leaves so much space for the vocal to shine.`,
-        `Faders up—let's drop the first record.`,
+        {
+          slot: "A",
+          text: `You're tuned into ${station}${freqNote} with ${hostA.name} and ${hostB.name}. Starting right off with ${next.artist} and "${next.title}"${yearNote}.${requestShoutout}`,
+        },
+        {
+          slot: "B",
+          text: `Wait, remember when we heard this blasting out of a parked car at midnight last summer and neither of us could remember the B-side?`,
+        },
+        {
+          slot: "A",
+          text: triviaLine || `Haha, you searched three lyrics wrong before we finally found it.`,
+          speechText: `<laugh> You searched three lyrics wrong before we finally found it.`,
+        },
+        {
+          slot: "B",
+          text: `Hey, we got there eventually! Needle's down—let's spin it.`,
+        },
       ],
-      [
-        `Live from the ${station} booth${freqNote}, I'm ${hostA.name}. First record out of the sleeve tonight is "${next.title}" by ${next.artist}.${requestShoutout}`,
-        `Good to be in the booth with you, ${hostA.name}—${hostB.name} here, and I've been waiting to spin this one${albumNote}.`,
-        `Wait until that chorus hits on good speakers.`,
-        `All cued up and ready to spin.`,
-      ],
     ];
-    const [l1, l2, l3, l4] = pickRandom(duoOpeners);
-    const base: BanterTurn[] = [
-      { host: hostA.name, slot: "A", text: l1 },
-      { host: hostB.name, slot: "B", text: l2 },
-    ];
-    if (ctx.banterLength === "short") return base;
-    return [
-      ...base,
-      { host: hostA.name, slot: "A", text: triviaLine || l3 },
-      { host: hostB.name, slot: "B", text: l4 },
-    ];
+    const chosen = pickRandom(duoOpeners);
+    const mapped: BanterTurn[] = chosen.map((turn) => ({
+      host: turn.slot === "A" ? hostA.name : hostB.name,
+      slot: turn.slot,
+      text: turn.text,
+      ...(turn.speechText ? { speechText: turn.speechText } : {}),
+    }));
+    return ctx.banterLength === "short" ? mapped.slice(0, 2) : mapped;
   }
 
-  const prevReactions = [
-    `"${prev.title}" by ${prev.artist} has such an unmistakable pocket when it plays back on air.`,
-    `Always love how ${prev.artist} shapes the space on "${prev.title}".`,
-    `That runout on "${prev.title}" by ${prev.artist} gets me every single time.`,
-    `Hard to follow ${prev.artist} after "${prev.title}", honestly—those drums sit so tight.`,
-    `You forget how crisp "${prev.title}" sounds until you hear it back-to-back in the booth.`,
-    `Gotta hand it to ${prev.artist}—"${prev.title}" never ages a day.`,
+  const storiesAndRiffs: Array<Array<{ slot: "A" | "B"; text: string; speechText?: string }>> = [
+    [
+      {
+        slot: "B",
+        text: `Okay, I have a confession about "${prev.title}"—I used to think ${prev.artist} was saying something completely different in the second verse.`,
+      },
+      {
+        slot: "A",
+        text: `Haha, wait—please tell me it wasn't one of those chaotic misheard lyrics you defended at dinner.`,
+        speechText: `<laugh> Wait—please tell me it wasn't one of those chaotic misheard lyrics you defended at dinner.`,
+      },
+      {
+        slot: "B",
+        text: triviaLine || `I'm pleading the fifth and sliding straight into "${next.title}" by ${next.artist}${yearPhrase}.${requestShoutout}`,
+      },
+      {
+        slot: "A",
+        text: `Smart move—let's let ${next.artist} rescue you on ${station}.`,
+      },
+    ],
+    [
+      {
+        slot: "B",
+        text: `Love how "${prev.title}" by ${prev.artist} leaves all that breathing room in the mix before the hook hits.`,
+      },
+      {
+        slot: "A",
+        text: `Right? And pairing that energy with "${next.title}" by ${next.artist}${albumNote} feels like stepping out of a warm club onto a neon sidewalk.${requestShoutout}`,
+        speechText: `|yeah| Right? And pairing that energy with "${next.title}" by ${next.artist}${albumNote} feels like stepping out of a warm club onto a neon sidewalk.${requestShoutout}`,
+      },
+      {
+        slot: "B",
+        text: triviaLine || `Listen for how fast that ${genreWord} groove locks in once the beat drops.`,
+      },
+      {
+        slot: "A",
+        text: `Speakers up a touch—here comes "${next.title}".`,
+      },
+    ],
+    [
+      {
+        slot: "B",
+        text: `You know what's wild? "${prev.title}" still sounds like it could've been recorded yesterday, even next to newer crates.`,
+      },
+      {
+        slot: "A",
+        text: triviaLine || `Totally—and watch how nicely ${next.artist}'s "${next.title}"${yearNote} answers it.${requestShoutout}`,
+      },
+      {
+        slot: "B",
+        text: `Haha, I can already see you tapping your pen on the desk like you're producing it.`,
+        speechText: `<laugh> I can already see you tapping your pen on the desk like you're producing it.`,
+      },
+      {
+        slot: "A",
+        text: `Guilty as charged. Rolling "${next.title}" now.`,
+      },
+    ],
   ];
 
-  const nextIntros = [
-    `Right? And gliding from that into "${next.title}" by ${next.artist}${yearPhrase} fits ${station} like a glove.${requestShoutout}`,
-    `True—so let's pivot straight into ${next.artist} and "${next.title}"${yearNote}.${requestShoutout}`,
-    `Wait till you hear how nicely "${next.title}" by ${next.artist}${albumNote} answers that energy.${requestShoutout}`,
-    `Good news is we've got "${next.title}" from ${next.artist}${yearPhrase} sitting right on deck.${requestShoutout}`,
-    `Totally—let's flip the mood slightly with ${next.artist}'s "${next.title}"${yearNote}.${requestShoutout}`,
-    `I've got the perfect follow-up cued: "${next.title}" by ${next.artist}${albumNote}.${requestShoutout}`,
-  ];
-
-  const thirdTurnOptions = [
-    `The ${genreWord} texture on this pressing${albumNote} makes the whole transition breathe.`,
-    `Listen for the low end and vocal phrasing once the verse drops in.`,
-    `It's got that late-session polish where every instrument knows exactly when to step forward.`,
-    `Two very different records on paper, yet they sit together effortlessly.`,
-  ];
-
-  const fourthTurnOptions = [
-    `Tonearm's steady—let's spin "${next.title}".`,
-    `Turning the booth monitors up for this one. Take it away.`,
-    `Ready on deck two, let's roll.`,
-    `Here comes ${next.artist} right now on ${station}.`,
-  ];
-
-  const mid: BanterTurn[] = [
-    { host: hostB.name, slot: "B", text: pickRandom(prevReactions) },
-    { host: hostA.name, slot: "A", text: pickRandom(nextIntros) },
-  ];
-  if (ctx.banterLength === "short") return mid;
-
-  return [
-    ...mid,
-    { host: hostB.name, slot: "B", text: triviaLine || pickRandom(thirdTurnOptions) },
-    { host: hostA.name, slot: "A", text: pickRandom(fourthTurnOptions) },
-  ];
+  const chosen = pickRandom(storiesAndRiffs);
+  const mapped: BanterTurn[] = chosen.map((turn) => ({
+    host: turn.slot === "A" ? hostA.name : hostB.name,
+    slot: turn.slot,
+    text: turn.text,
+    ...(turn.speechText ? { speechText: turn.speechText } : {}),
+  }));
+  return ctx.banterLength === "short" ? mapped.slice(0, 2) : mapped;
 }
 
 function buildFallbackOutroTurns(
@@ -506,61 +644,46 @@ function buildFallbackOutroTurns(
   const freqNote = ctx.stationFrequency ? ` on ${ctx.stationFrequency}` : "";
   const countNote =
     trackCount && trackCount > 1 ? ` across ${trackCount} tracks` : "";
-  const closingOptions = prev
-    ? [
-        `"${prev.title}" by ${prev.artist} was an easy call to close out ${station}.`,
-        `Letting ${prev.artist}'s "${prev.title}" carry us to the finish felt just right.`,
-        `Hard to imagine a cleaner closer than "${prev.title}" from ${prev.artist}.`,
-      ]
-    : [
-        `What a clean run tonight on ${station}.`,
-        `That wraps up another great crate here at ${station}.`,
-      ];
+  const closingLine = prev
+    ? `Letting ${prev.artist}'s "${prev.title}" carry us to the end of ${station} felt weirdly cinematic.`
+    : `That wraps up another great run in the ${station} booth.`;
 
   if (ctx.hostFormat === "solo") {
     return [
       {
         host: hostA.name,
         slot: "A",
-        text: `${pickRandom(closingOptions)} That does it for this session${countNote}.`,
+        text: `${closingLine} Hard to believe we flew through that whole set${countNote}.`,
       },
       {
         host: hostA.name,
         slot: "A",
-        text: `I'm ${hostA.name}—appreciate you spending time with ${station}${freqNote}. Catch you next spin.`,
+        text: `I'm ${hostA.name}—thanks for hanging out on ${station}${freqNote}. Same booth next time.`,
       },
     ];
   }
-
-  const outroSecond = [
-    `Seriously, that whole set${countNote} flew by faster than expected.`,
-    `Always the best part of the night—putting records end to end with zero rush.`,
-  ];
-  const outroFourth = [
-    `Look after yourselves, and we'll meet you back on ${station} soon.`,
-    `Same booth, fresh crate next time—goodnight!`,
-  ];
 
   return [
     {
       host: hostA.name,
       slot: "A",
-      text: `${pickRandom(closingOptions)} That brings us to the close of the crate.`,
+      text: `${closingLine} Honestly, that whole run${countNote} flew by way too fast.`,
     },
     {
       host: hostB.name,
       slot: "B",
-      text: pickRandom(outroSecond),
+      text: `Haha, speak for yourself—I barely survived resisting a three-hour tangent on that bridge.`,
+      speechText: `<laugh> Speak for yourself—I barely survived resisting a three-hour tangent on that bridge.`,
     },
     {
       host: hostA.name,
       slot: "A",
-      text: `Thanks for hanging out with ${hostB.name} and me on ${station}${freqNote}.`,
+      text: `Thanks for spending the set with ${hostB.name} and me on ${station}${freqNote}.`,
     },
     {
       host: hostB.name,
       slot: "B",
-      text: pickRandom(outroFourth),
+      text: `Drive safe, tip your favorite local record shop, and we'll catch you next spin.`,
     },
   ];
 }
@@ -581,6 +704,12 @@ function createTurnSchema(
         },
         text: {
           type: Type.STRING,
+          description: "Clean spoken dialogue line without brackets or XML tags.",
+        },
+        speechText: {
+          type: Type.STRING,
+          description:
+            "Optional studio TTS variant using <laugh>, <gasp>, <breath>, |yeah|, or |mhm| sparingly where natural.",
         },
       },
       required: ["host", "text"],
@@ -592,6 +721,9 @@ export interface BanterScriptOptions {
   kind?: BreakKind;
   showName?: string;
   trackCount?: number;
+  trackIndex?: number;
+  upcomingTrack?: Track | null;
+  recentBreaks?: string[];
   hosts?: HostDuo;
   hostFormat?: HostFormat;
   banterLength?: BanterLength;
@@ -639,12 +771,28 @@ export async function generateBanterScript(
 
   const speakerLabel =
     hostFormat === "solo" ? hostA.name : `${hostA.name} and ${hostB.name}`;
-  const angleCue = pickRandom(CONVERSATION_ANGLES);
+
+  const recentLines = (options.recentBreaks ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(-4);
+  const continuityBlock =
+    recentLines.length > 0
+      ? `\nEarlier in this same broadcast (DO NOT repeat these jokes, transitions, or openings—optionally make one clever natural callback if it fits):\n${recentLines
+          .map((line, i) => `- Break ${i + 1}: ${line}`)
+          .join("\n")}`
+      : "";
+
+  const angleIndex =
+    typeof options.trackIndex === "number" && options.trackIndex >= 0
+      ? (options.trackIndex + Math.floor(Math.random() * 2)) % CONVERSATION_ANGLES.length
+      : Math.floor(Math.random() * CONVERSATION_ANGLES.length);
+  const angleCue = CONVERSATION_ANGLES[angleIndex];
 
   if (resolvedKind === "outro") {
     const outroPrompt = prev
-      ? `Closing song that just finished: ${formatTrackDescription(prev)}.\nStation / show name: ${showLabel} (${countLabel}).\nCreative cue: ${angleCue} Vary your opening and sign-off wording so every show ends differently.\nWrite the closing Show Outro with ${speakerLabel} thanking listeners and signing off.`
-      : `Station / show name: ${showLabel} (${countLabel}).\nCreative cue: ${angleCue} Vary your closing wording freshly.\nWrite the closing Show Outro with ${speakerLabel} thanking listeners and signing off.`;
+      ? `Closing song that just finished: ${formatTrackDescription(prev)}.\nStation / show name: ${showLabel} (${countLabel}).${continuityBlock}\nCreative direction: ${angleCue}\nWrite the closing Show Outro with ${speakerLabel} landing one sharp final laugh or callback, thanking listeners warmly, and signing off.`
+      : `Station / show name: ${showLabel} (${countLabel}).${continuityBlock}\nCreative direction: Vary your closing wording freshly.\nWrite the closing Show Outro with ${speakerLabel} thanking listeners and signing off.`;
 
     if (!process.env.GEMINI_API_KEY) {
       return {
@@ -698,16 +846,28 @@ export async function generateBanterScript(
   }
 
   const requestLine = next.requestNote?.trim()
-    ? `\nListener Request / Dedication note for this upcoming song: "${next.requestNote.trim().slice(0, 140)}". Mention and shout out this listener request naturally as you introduce "${next.title}".`
+    ? `\nListener Request / Dedication note for this upcoming song: "${next.requestNote.trim().slice(0, 140)}". Shout out this listener request with warmth or humor as you introduce "${next.title}".`
+    : "";
+  const positionCue =
+    typeof options.trackIndex === "number" &&
+    typeof options.trackCount === "number" &&
+    options.trackCount > 1
+      ? ` (Track ${options.trackIndex + 1} of ${options.trackCount})`
+      : "";
+  const upcomingHint = options.upcomingTrack?.title
+    ? `\nTease later if natural (optional): "${options.upcomingTrack.title}" by ${options.upcomingTrack.artist} is waiting further down the crate.`
     : "";
 
   const basePrompt =
     resolvedKind === "intro" || !prev
-      ? `Opening the "${showLabel}" broadcast (${countLabel}).\nFirst track up next: ${formatTrackDescription(next)}.${requestLine}\nCreative cue: ${angleCue} Make this intro distinct and spontaneous—never use formulaic catchphrases.\nWrite a warm, lively opening Show Intro with ${speakerLabel} welcoming listeners and introducing this opening song.`
-      : `Station: "${showLabel}".\nJust played: ${formatTrackDescription(prev)}.\nUp next: ${formatTrackDescription(next)}.${requestLine}\nCreative cue: ${angleCue} Make the dialogue fresh and varied from previous breaks—avoid repetitive transitions.\nWrite the radio break between these two tracks with ${speakerLabel}.`;
+      ? `Opening the "${showLabel}" broadcast (${countLabel}).\nFirst track up next: ${formatTrackDescription(next)}.${requestLine}${upcomingHint}${continuityBlock}\nCreative direction: ${angleCue}\nWrite a vivid, funny, ultra-human opening Show Intro with ${speakerLabel} welcoming listeners and launching straight into this opening record.`
+      : `Station: "${showLabel}"${positionCue}.\nJust played: ${formatTrackDescription(prev)}.\nUp next: ${formatTrackDescription(next)}.${requestLine}${upcomingHint}${continuityBlock}\nCreative direction: ${angleCue}\nWrite a sharp, character-rich radio break between these two tracks with ${speakerLabel}.`;
 
   if (!process.env.GEMINI_API_KEY) {
-    const wiki = effectiveDeepDive ? await fetchWikipediaTrackResearch(next) : null;
+    const wiki =
+      effectiveDeepDive || banterLength !== "short"
+        ? await fetchWikipediaTrackResearch(next, 1800)
+        : null;
     return {
       turns: buildFallbackBanterTurns(
         prev,
@@ -730,7 +890,7 @@ export async function generateBanterScript(
           hostFormat === "solo"
             ? `"${hostA.name}"`
             : `"${hostA.name}" | "${hostB.name}"`;
-        const groundedPrompt = `${basePrompt}\nUse Google Search to uncover one surprising, verified behind-the-scenes recording, production, sampling, or chart fact about "${next.title}" by ${next.artist}, and weave it naturally into ${speakerLabel}'s commentary. Output ONLY a JSON array of {"host": ${speakerEnum}, "text": "..."}.`;
+        const groundedPrompt = `${basePrompt}\nUse Google Search to uncover one genuinely surprising, specific behind-the-scenes recording, lyric, sampling, or chart story about "${next.title}" by ${next.artist}. Have ${speakerLabel} tell it like an exciting studio story with reactions and laughs—never like an encyclopedia. Output ONLY a JSON array of {"host": ${speakerEnum}, "text": "...", "speechText": "..."}.`;
 
         const groundedRes = await getAi().models.generateContent({
           model: "gemini-4-hydrogen",
@@ -738,7 +898,7 @@ export async function generateBanterScript(
           config: {
             systemInstruction: buildSystemPrompt("deep", hostA, hostB, promptCtx),
             tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
           },
         });
 
@@ -773,10 +933,10 @@ export async function generateBanterScript(
       }
     }
 
-    const wiki = await fetchWikipediaTrackResearch(next);
+    const wiki = await fetchWikipediaTrackResearch(next, 2400);
     const enrichedPrompt = wiki
-      ? `${basePrompt}\nVerified track research notes:\n${wiki.summary}\nWeave 1–2 concrete details from these notes naturally into ${speakerLabel}'s commentary in casual spoken English (do not quote Wikipedia verbatim).`
-      : `${basePrompt}\nGive listeners a richer deep-dive look into the songwriting, instrumentation, or production craft behind "${next.title}" by ${next.artist}.`;
+      ? `${basePrompt}\nVerified track research notes:\n${wiki.summary}\nPick ONE vivid, surprising detail from these notes and turn it into a snappy, entertaining story with natural reactions and a laugh—never quote Wikipedia verbatim.`
+      : `${basePrompt}\nGive listeners a vivid deep-dive story about the songwriting, studio craft, or cultural lore behind "${next.title}" by ${next.artist}, with real booth chemistry and humor.`;
 
     try {
       const response = await withRetry(() =>
@@ -785,7 +945,7 @@ export async function generateBanterScript(
           contents: enrichedPrompt,
           config: {
             systemInstruction: buildSystemPrompt("deep", hostA, hostB, promptCtx),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
             responseMimeType: "application/json",
             responseSchema: createTurnSchema(hostA, hostB, hostFormat),
           },
@@ -816,6 +976,15 @@ export async function generateBanterScript(
     }
   }
 
+  // In balanced mode, opportunistically fetch quick Wikipedia backstory for story/lore breaks
+  const wikiHint =
+    banterLength !== "short"
+      ? await fetchWikipediaTrackResearch(next, 1500)
+      : null;
+  const standardPromptWithFacts = wikiHint
+    ? `${basePrompt}\nOptional verified track lore (weave 1 juicy detail naturally ONLY if it makes the story or joke better—do not turn it into a dry bio):\n${wikiHint.summary}`
+    : basePrompt;
+
   const standardSystemPrompt = buildSystemPrompt(
     resolvedKind === "intro" ? "intro" : "standard",
     hostA,
@@ -827,10 +996,13 @@ export async function generateBanterScript(
     const response = await withRetry(() =>
       getAi().models.generateContent({
         model: "gemini-4-hydrogen",
-        contents: basePrompt,
+        contents: standardPromptWithFacts,
         config: {
           systemInstruction: standardSystemPrompt,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: {
+            thinkingLevel:
+              banterLength === "short" ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM,
+          },
           responseMimeType: "application/json",
           responseSchema: createTurnSchema(hostA, hostB, hostFormat),
         },
@@ -838,12 +1010,24 @@ export async function generateBanterScript(
     );
 
     const turns = sanitizeTurns(response.text ?? "", hostA, hostB, hostFormat);
-    return { turns, deepDive: false, sources: [], kind: resolvedKind };
+    return {
+      turns,
+      deepDive: false,
+      sources: wikiHint?.sources ?? [],
+      kind: resolvedKind,
+    };
   } catch {
     return {
-      turns: buildFallbackBanterTurns(prev, next, hostA, hostB, promptCtx),
+      turns: buildFallbackBanterTurns(
+        prev,
+        next,
+        hostA,
+        hostB,
+        promptCtx,
+        wikiHint?.summary,
+      ),
       deepDive: false,
-      sources: [],
+      sources: wikiHint?.sources ?? [],
       kind: resolvedKind,
     };
   }

@@ -68,6 +68,19 @@ import {
   resolveStudioPalette,
   saveStudioSettings,
 } from "../lib/studioSettings";
+import {
+  fetchAutoDjSmart,
+  fetchDesktopDownloadInfo,
+  generateBreakSmart,
+  isNativeApp,
+  lookupDiscArtSmart,
+  lookupPlaylistSmart,
+  lookupYoutubeMatchSmart,
+  searchSongsSmart,
+} from "../lib/apiClient";
+import popStudioVinylLogoImg from "../assets/images/pop_studio_vinyl_logo_1796832504922.jpg";
+import showcaseCassetteDeckImg from "../assets/images/showcase_cassette_deck_1796914406447.jpg";
+import showcaseVinylBoothImg from "../assets/images/showcase_vinyl_booth_1796914408123.jpg";
 import { vinylSfx } from "../lib/sfx";
 import CrateOrbAssistant from "./CrateOrbAssistant";
 import ExportMixModal, { type FullShowTimelineItem } from "./ExportMixModal";
@@ -492,11 +505,13 @@ export default function PopStudio() {
   const [albumPalette, setAlbumPalette] = useState<AlbumPalette>(
     DEFAULT_AMBIENT_PALETTE,
   );
+  const isNativeMobileApp = isNativeApp();
   const [exeDownload, setExeDownload] = useState<{
     url: string;
     filename: string;
     sizeBytes?: number;
   } | null>(() => {
+    if (isNativeMobileApp) return null;
     const envUrl = (
       import.meta.env as { VITE_WINDOWS_EXE_URL?: string }
     ).VITE_WINDOWS_EXE_URL?.trim();
@@ -560,6 +575,7 @@ export default function PopStudio() {
   const breakCacheRef = useRef<Map<string, Promise<CachedBreak | null>>>(
     new Map(),
   );
+  const recentBreaksRef = useRef<string[]>([]);
   const objectUrlsRef = useRef<string[]>([]);
 
   const effectiveShowName = studioSettings.stationName.trim() || showName;
@@ -745,34 +761,24 @@ export default function PopStudio() {
   }, []);
 
   useEffect(() => {
-    if (isDesktopApp) return;
+    if (isDesktopApp || isNativeMobileApp) return;
     let cancelled = false;
-    fetch("/api/desktop-download")
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            available?: boolean;
-            url?: string;
-            filename?: string;
-            sizeBytes?: number;
-          } | null,
-        ) => {
-          if (cancelled || !data?.available || !data.url) return;
-          setExeDownload({
-            url: data.url,
-            filename: data.filename || "POP-Studio-Setup.exe",
-            sizeBytes: data.sizeBytes,
-          });
-        },
-      )
+    fetchDesktopDownloadInfo()
+      .then((data) => {
+        if (cancelled || !data?.available || !data.url) return;
+        setExeDownload({
+          url: data.url,
+          filename: data.filename || "POP-Studio-Setup.exe",
+          sizeBytes: data.sizeBytes,
+        });
+      })
       .catch(() => {
         // Ignore when running purely static without backend
       });
     return () => {
       cancelled = true;
     };
-  }, [isDesktopApp]);
+  }, [isDesktopApp, isNativeMobileApp]);
 
   useEffect(() => {
     return () => {
@@ -1001,16 +1007,8 @@ export default function PopStudio() {
 
       const promise = (async () => {
         try {
-          const res = await fetch("/api/youtube-match", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ title: track.title, artist: track.artist }),
-          });
-          if (!res.ok) return null;
-          const data = (await res.json()) as {
-            videoId?: string | null;
-            candidates?: string[];
-          };
+          const data = await lookupYoutubeMatchSmart(track.title, track.artist);
+          if (!data) return null;
           const videoId = data.videoId ?? null;
           if (videoId) {
             const candidates =
@@ -1097,41 +1095,45 @@ export default function PopStudio() {
         return existing;
       }
 
+      const upcomingTrack =
+        targetIndex >= 0 && targetIndex + 1 < tracksRef.current.length
+          ? tracksRef.current[targetIndex + 1] ?? null
+          : null;
+
       const promise = (async (): Promise<CachedBreak | null> => {
         try {
-          const response = await fetch("/api/break", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              prev: prevTrack,
-              next: nextTrack,
-              deepDive,
-              kind,
-              showName: showLabel,
-              trackCount,
-              trackIndex: targetIndex,
-              hosts: activeHosts,
-              hostFormat: activeSettings.hostFormat,
-              banterLength: activeSettings.banterLength,
-              customVibe: activeSettings.customVibePrompt,
-              stationFrequency: activeSettings.stationFrequency,
-              stationTagline: activeSettings.stationTagline,
-              nonce: `r-${breakRoundNonceRef.current}`,
-            }),
+          const data = await generateBreakSmart({
+            prev: prevTrack,
+            next: nextTrack,
+            upcomingTrack,
+            recentBreaks: recentBreaksRef.current.slice(-4),
+            deepDive,
+            kind,
+            showName: showLabel,
+            trackCount,
+            trackIndex: targetIndex,
+            hosts: activeHosts,
+            hostFormat: activeSettings.hostFormat,
+            banterLength: activeSettings.banterLength,
+            customVibe: activeSettings.customVibePrompt,
+            stationFrequency: activeSettings.stationFrequency,
+            stationTagline: activeSettings.stationTagline,
+            nonce: `r-${breakRoundNonceRef.current}`,
           });
 
-          const data = (await response.json()) as BreakResponse & {
-            error?: string;
-          };
-
-          if (!response.ok) {
+          if (!data || !Array.isArray(data.turns) || data.turns.length === 0) {
             breakCacheRef.current.delete(cacheKey);
             return null;
           }
 
-          if (!Array.isArray(data.turns) || data.turns.length === 0) {
-            breakCacheRef.current.delete(cacheKey);
-            return null;
+          const summary = data.turns
+            .map((t) => `${t.host}: ${t.text}`)
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 240);
+          if (summary && recentBreaksRef.current[recentBreaksRef.current.length - 1] !== summary) {
+            recentBreaksRef.current = [...recentBreaksRef.current.slice(-3), summary];
           }
 
           let audioUrl: string | null = null;
@@ -1405,24 +1407,17 @@ export default function PopStudio() {
     const promise = (async (): Promise<number> => {
       setIsFetchingAutoDj(true);
       try {
-        const res = await fetch("/api/autodj", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            recentTracks: list.slice(-16).map((t) => ({
-              title: t.title,
-              artist: t.artist,
-              genre: t.genre,
-              year: t.year,
-            })),
-            stationName: showNameRef.current,
-            customVibe: studioSettingsRef.current.customVibePrompt,
-            count: 4,
-          }),
+        const incoming = await fetchAutoDjSmart({
+          recentTracks: list.slice(-16).map((t) => ({
+            title: t.title,
+            artist: t.artist,
+            genre: t.genre,
+            year: t.year,
+          })),
+          stationName: showNameRef.current,
+          customVibe: studioSettingsRef.current.customVibePrompt,
+          count: 4,
         });
-        if (!res.ok || sessionIdRef.current !== activeSession) return -1;
-        const data = (await res.json()) as { tracks?: Track[] };
-        const incoming = Array.isArray(data.tracks) ? data.tracks : [];
         if (incoming.length === 0 || sessionIdRef.current !== activeSession) {
           return -1;
         }
@@ -1949,7 +1944,12 @@ export default function PopStudio() {
             try {
               // Prevent Chrome stuck-paused speech queue before starting next turn
               window.speechSynthesis.resume();
-              const utterance = new SpeechSynthesisUtterance(turn.text);
+              const cleanSpoken = turn.text
+                .replace(/<[^>]+>/g, "")
+                .replace(/\|([^|]+)\|/g, "$1")
+                .replace(/\s+/g, " ")
+                .trim();
+              const utterance = new SpeechSynthesisUtterance(cleanSpoken || turn.text);
               const chosenVoice = slot === "A" ? voiceA : voiceB;
               if (chosenVoice) {
                 utterance.voice = chosenVoice;
@@ -3104,18 +3104,9 @@ export default function PopStudio() {
       setNotice(null);
 
       try {
-        const response = await fetch("/api/playlist", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: textToUse }),
-        });
-
-        const data = (await response.json()) as PlaylistResponse & {
-          error?: string;
-        };
-
-        if (!response.ok || !Array.isArray(data.tracks)) {
-          throw new Error(data.error || "Could not load playlist.");
+        const data = await lookupPlaylistSmart(textToUse);
+        if (!Array.isArray(data.tracks)) {
+          throw new Error("Could not load playlist.");
         }
 
         cancelSkipFade();
@@ -3297,34 +3288,26 @@ export default function PopStudio() {
       let resolvedName = "Local Vinyl Session";
       try {
         const lookupText = parsedEntries.map((e) => e.meta.line).join("\n");
-        const response = await fetch("/api/playlist", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: lookupText }),
-        });
-
-        if (response.ok) {
-          const data = (await response.json()) as PlaylistResponse;
-          if (data.name) resolvedName = data.name;
-          if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-            enrichedTracks = parsedEntries.map((entry, idx) => {
-              const matched = data.tracks[idx];
-              return {
-                id: matched?.id
-                  ? `local-${matched.id}-${idx}`
-                  : `local-${idx}`,
-                title: matched?.matched ? matched.title : entry.meta.title,
-                artist: matched?.matched ? matched.artist : entry.meta.artist,
-                album: matched?.album || "Local Upload",
-                year: matched?.year || "",
-                genre: matched?.genre || "",
-                art: matched?.art ?? null,
-                preview: entry.localUrl,
-                isLocalFile: true,
-                matched: matched?.matched ?? false,
-              };
-            });
-          }
+        const data = await lookupPlaylistSmart(lookupText);
+        if (data.name) resolvedName = data.name;
+        if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+          enrichedTracks = parsedEntries.map((entry, idx) => {
+            const matched = data.tracks[idx];
+            return {
+              id: matched?.id
+                ? `local-${matched.id}-${idx}`
+                : `local-${idx}`,
+              title: matched?.matched ? matched.title : entry.meta.title,
+              artist: matched?.matched ? matched.artist : entry.meta.artist,
+              album: matched?.album || "Local Upload",
+              year: matched?.year || "",
+              genre: matched?.genre || "",
+              art: matched?.art ?? null,
+              preview: entry.localUrl,
+              isLocalFile: true,
+              matched: matched?.matched ?? false,
+            };
+          });
         }
       } catch {
         // Keep local parsed metadata if artwork lookup fails
@@ -3841,15 +3824,9 @@ export default function PopStudio() {
     let cancelled = false;
     setIsSearchingSongs(true);
     const timer = window.setTimeout(() => {
-      void fetch("/api/search-songs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q, limit: 5 }),
-      })
-        .then((res) => (res.ok ? res.json() : { tracks: [] }))
-        .then((data: { tracks?: Track[] }) => {
+      void searchSongsSmart(q, 5)
+        .then((found) => {
           if (cancelled) return;
-          const found = Array.isArray(data.tracks) ? data.tracks : [];
           setSearchResults(found);
           setSearchDropdownOpen(found.length > 0);
         })
@@ -3879,15 +3856,10 @@ export default function PopStudio() {
     let cancelled = false;
     setIsSearchingArrange(true);
     const timer = window.setTimeout(() => {
-      void fetch("/api/search-songs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q, limit: 5 }),
-      })
-        .then((res) => (res.ok ? res.json() : { tracks: [] }))
-        .then((data: { tracks?: Track[] }) => {
+      void searchSongsSmart(q, 5)
+        .then((found) => {
           if (cancelled) return;
-          setArrangeSearchResults(Array.isArray(data.tracks) ? data.tracks : []);
+          setArrangeSearchResults(found);
         })
         .catch(() => {
           if (!cancelled) setArrangeSearchResults([]);
@@ -3915,15 +3887,10 @@ export default function PopStudio() {
     let cancelled = false;
     setIsSearchingRequests(true);
     const timer = window.setTimeout(() => {
-      void fetch("/api/search-songs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q, limit: 5 }),
-      })
-        .then((res) => (res.ok ? res.json() : { tracks: [] }))
-        .then((data: { tracks?: Track[] }) => {
+      void searchSongsSmart(q, 5)
+        .then((found) => {
           if (cancelled) return;
-          setRequestResults(Array.isArray(data.tracks) ? data.tracks : []);
+          setRequestResults(found);
         })
         .catch(() => {
           if (!cancelled) setRequestResults([]);
@@ -4320,19 +4287,16 @@ export default function PopStudio() {
     if (discInfoByTrackId[currentTrack.id]) return;
 
     let cancelled = false;
-    const params = new URLSearchParams({
+    void lookupDiscArtSmart({
       artist: currentTrack.artist,
       title: currentTrack.title,
       album: currentTrack.album || "",
-    });
-
-    void fetch(`/api/disc-art?${params.toString()}`)
-      .then((res) => (res.ok ? (res.json() as Promise<DiscArtInfo>) : null))
+    })
       .then((info) => {
         if (!cancelled && info) {
           setDiscInfoByTrackId((prev) => ({
             ...prev,
-            [currentTrack.id]: info,
+            [currentTrack.id]: info as DiscArtInfo,
           }));
         }
       })
@@ -4466,7 +4430,7 @@ export default function PopStudio() {
               <div className="w-9 h-9 rounded-full border border-[var(--ps-border)] liquid-glass-subtle overflow-hidden shrink-0 flex items-center justify-center">
                 {!logoFailed ? (
                   <img
-                    src="/src/assets/images/pop_studio_vinyl_logo_1796832504922.jpg"
+                    src={popStudioVinylLogoImg}
                     alt="POP Studio logo"
                     referrerPolicy="no-referrer"
                     onError={() => setLogoFailed(true)}
@@ -5103,8 +5067,8 @@ export default function PopStudio() {
                     <img
                       src={
                         studioSettings.deckMode === "cassette"
-                          ? "/src/assets/images/showcase_cassette_deck_1796914406447.jpg"
-                          : "/src/assets/images/showcase_vinyl_booth_1796914408123.jpg"
+                          ? showcaseCassetteDeckImg
+                          : showcaseVinylBoothImg
                       }
                       alt={
                         studioSettings.deckMode === "cassette"

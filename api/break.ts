@@ -55,10 +55,13 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
     const body = (await readJsonBody(req)) as {
       prev?: Track | null;
       next?: Track | null;
+      upcomingTrack?: Track | null;
+      recentBreaks?: unknown;
       deepDive?: boolean;
       kind?: BreakKind;
       showName?: string;
       trackCount?: number;
+      trackIndex?: number;
       hosts?: HostDuo;
       hostFormat?: HostFormat;
       banterLength?: BanterLength;
@@ -70,6 +73,17 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
 
     const prev = body?.prev ?? null;
     const next = body?.next ?? null;
+    const upcomingTrack =
+      body?.upcomingTrack && typeof body.upcomingTrack.title === "string"
+        ? body.upcomingTrack
+        : null;
+    const recentBreaks = Array.isArray(body?.recentBreaks)
+      ? body.recentBreaks
+          .filter((item): item is string => typeof item === "string")
+          .map((item) => item.trim().slice(0, 260))
+          .filter(Boolean)
+          .slice(-4)
+      : [];
     const deepDive = Boolean(body?.deepDive);
     const hosts = sanitizeHostDuo(body?.hosts);
     const hostFormat: HostFormat = body?.hostFormat === "solo" ? "solo" : "duo";
@@ -107,6 +121,10 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       typeof body?.trackCount === "number" && Number.isFinite(body.trackCount)
         ? Math.max(0, Math.min(50, Math.floor(body.trackCount)))
         : undefined;
+    const trackIndex =
+      typeof body?.trackIndex === "number" && Number.isFinite(body.trackIndex)
+        ? Math.max(0, Math.min(200, Math.floor(body.trackIndex)))
+        : undefined;
 
     if (kind !== "outro" && (!next || !next.title)) {
       sendJson(res, 400, {
@@ -127,6 +145,9 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       kind,
       showName,
       trackCount,
+      trackIndex,
+      upcomingTrack,
+      recentBreaks,
       hosts,
       hostFormat,
       banterLength,
