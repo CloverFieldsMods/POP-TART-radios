@@ -4,7 +4,11 @@ buildscript {
     
     repositories {
         google()
-        mavenCentral()
+        maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+        maven {
+            name = "MavenCentralFallback"
+            url "https://repo.maven.apache.org/maven2/"
+        }
     }
     dependencies {
         classpath 'com.android.tools.build:gradle:8.7.2'
@@ -20,7 +24,11 @@ apply from: "variables.gradle"
 allprojects {
     repositories {
         google()
-        mavenCentral()
+        maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+        maven {
+            name = "MavenCentralFallback"
+            url "https://repo.maven.apache.org/maven2/"
+        }
     }
 }
 

@@ -74,6 +74,9 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Setup Android SDK (API 35)
         run: |
           SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -109,16 +112,26 @@ jobs:
           chmod +x gradlew
           mkdir -p ../release
           VERSION=$(node -p "require('../package.json').version || '1.0.0'")
+          run_gradle() {
+            for attempt in 1 2 3; do
+              if ./gradlew --no-daemon --max-workers=2 "$@"; then
+                return 0
+              fi
+              echo "Gradle attempt $attempt failed; retrying in $((attempt * 15))s..."
+              sleep $((attempt * 15))
+            done
+            return 1
+          }
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release.keystore
-            ./gradlew assembleRelease \
+            run_gradle assembleRelease \
               -Pandroid.injected.signing.store.file="$(pwd)/app/release.keystore" \
               -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
               -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
               -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
             cp app/build/outputs/apk/release/app-release.apk "../release/POP-Studio-${VERSION}-Android.apk"
           else
-            ./gradlew assembleDebug
+            run_gradle assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk "../release/POP-Studio-${VERSION}-Android.apk"
           fi
           ls -lh ../release/POP-Studio-*-Android.apk

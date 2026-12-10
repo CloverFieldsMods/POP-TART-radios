@@ -1,3 +1,16 @@
+gradle.beforeProject { proj ->
+    def redirectMavenCentral = { repo ->
+        if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && repo.name != "MavenCentralFallback") {
+            def urlStr = repo.url?.toString() ?: ""
+            if (urlStr.startsWith("https://repo.maven.apache.org/maven2")) {
+                repo.url = proj.uri("https://maven-central.storage-download.googleapis.com/maven2/")
+            }
+        }
+    }
+    proj.buildscript.repositories.all(redirectMavenCentral)
+    proj.repositories.all(redirectMavenCentral)
+}
+
 include ':app'
 include ':capacitor-cordova-android-plugins'
 project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
