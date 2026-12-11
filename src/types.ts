@@ -77,7 +77,7 @@ export type PlaybackPhase =
   | "playing-break"
   | "playing-track";
 
-export type PlayerDeckMode = "vinyl" | "cassette" | "cd" | "radio" | "carplay";
+export type PlayerDeckMode = "vinyl" | "cassette" | "cd";
 
 export type StudioThemePreset =
   | "auto"
@@ -136,6 +136,16 @@ export interface RecordedMixSegment {
   includeNeedleDrop?: boolean;
   includeTonearmLift?: boolean;
   recordedAt: number;
+}
+
+export interface TransitionBridgeContext {
+  mode: "now-playing" | "paired";
+  fromTrackId: string;
+  toTrackId: string;
+  fromTitle: string;
+  fromArtist: string;
+  toTitle: string;
+  toArtist: string;
 }
 
 export interface SavedStation {

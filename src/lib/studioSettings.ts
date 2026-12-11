@@ -214,8 +214,6 @@ const VALID_DECK_MODES = new Set<PlayerDeckMode>([
   "vinyl",
   "cassette",
   "cd",
-  "radio",
-  "carplay",
 ]);
 const VALID_VINYL_COLORS = new Set<VinylColorMode>([
   "auto",

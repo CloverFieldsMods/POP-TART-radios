@@ -11,6 +11,7 @@ import type {
   HostPersona,
   PlaylistResponse,
   Track,
+  TransitionBridgeContext,
 } from "../types";
 
 function sanitizeApiBase(raw: string | undefined): string | null {
@@ -363,11 +364,26 @@ async function fetchWikiSnippetDirect(track: Track | null): Promise<{
   }
 }
 
+function pickFreshClientEntry<T>(
+  options: T[],
+  getLeadText: (item: T) => string,
+  recentBreaks: string[],
+): T {
+  const recentLower = recentBreaks.join(" ").toLowerCase();
+  const filtered = options.filter((opt) => {
+    const snippet = getLeadText(opt).toLowerCase().slice(0, 18);
+    return !snippet || !recentLower.includes(snippet);
+  });
+  const pool = filtered.length > 0 ? filtered : options;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
 function buildDirectDeviceBreak(
   params: {
     prev: Track | null;
     next: Track | null;
     upcomingTrack?: Track | null;
+    recentBreaks?: string[];
     deepDive?: boolean;
     kind?: BreakKind;
     showName?: string;
@@ -379,6 +395,7 @@ function buildDirectDeviceBreak(
     customVibe?: string;
     stationFrequency?: string;
     stationTagline?: string;
+    bridgeContext?: TransitionBridgeContext | null;
   },
   wikiFact: { fact: string; source: BreakSource } | null,
 ): BreakResponse {
@@ -391,20 +408,41 @@ function buildDirectDeviceBreak(
   const station = params.showName?.trim() || "POP Studio";
   const freq = params.stationFrequency?.trim() || "98.4 FM";
   const tagline = params.stationTagline?.trim() || "";
-  const idx = (params.trackIndex ?? 0) % 4;
+  const recent = params.recentBreaks ?? [];
+  const lastWords = (recent[recent.length - 1] ?? "").trim().split(/\s+/).filter(Boolean).length;
+  const r = Math.random();
+  const pacing: "short" | "medium" | "long" =
+    params.banterLength === "short"
+      ? "short"
+      : params.banterLength === "deep" || params.deepDive
+        ? "long"
+        : lastWords >= 60
+          ? r < 0.65
+            ? "short"
+            : "medium"
+          : lastWords > 0 && lastWords <= 36
+            ? r < 0.5
+              ? "long"
+              : "medium"
+            : r < 0.35
+              ? "short"
+              : r < 0.68
+                ? "medium"
+                : "long";
+
   const turns: BanterTurn[] = [];
 
   if (kind === "outro") {
     turns.push({
       host: hostA.name,
       slot: "A",
-      text: `That brings us to the end of ${params.prev?.title ? `${params.prev.artist}'s "${params.prev.title}" and ` : ""}tonight's crate on ${station} (${freq}).`,
+      text: `That closes out ${params.prev?.title ? `${params.prev.artist}'s "${params.prev.title}" and ` : ""}tonight's crate on ${station} (${freq}).`,
     });
     if (!solo) {
       turns.push({
         host: hostB.name,
         slot: "B",
-        text: `Haha, we survived another live broadcast without dropping the needle off the wax!${tagline ? ` ${tagline}.` : ""} Catch you next spin!`,
+        text: `Thanks for hanging with us in the booth.${tagline ? ` ${tagline}.` : ""} Catch you next spin.`,
       });
     }
   } else if (kind === "intro" && params.next) {
@@ -413,62 +451,111 @@ function buildDirectDeviceBreak(
     turns.push({
       host: hostA.name,
       slot: "A",
-      text: `Welcome to ${station} on ${freq}! I'm ${hostA.name}${solo ? "" : `, sitting across from ${hostB.name}`}, opening tonight's ${params.trackCount || "fresh"}-record stack with ${t.artist}'s "${t.title}"${yearNote}.`,
+      text: `Welcome to ${station} on ${freq}! I'm ${hostA.name}${solo ? "" : `, here with ${hostB.name}`}, opening tonight's ${params.trackCount || "fresh"}-record stack with ${t.artist}'s "${t.title}"${yearNote}.`,
     });
-    if (!solo) {
+    if (!solo && pacing !== "short") {
       turns.push({
         host: hostB.name,
         slot: "B",
         text: wikiFact
-          ? `Oh, you're speaking my language — ${wikiFact.fact} Drop the needle!`
-          : `Haha, honestly I've had "${t.title}" stuck in my head since breakfast—let's kick the booth doors off with this one!`,
+          ? `Love starting here — ${wikiFact.fact}`
+          : `Honestly I've had "${t.title}" stuck in my head since breakfast—let's kick the night off right.`,
       });
     }
   } else if (params.next) {
     const prev = params.prev;
     const next = params.next;
-    if (prev && idx === 0) {
-      turns.push({
-        host: hostA.name,
-        slot: "A",
-        text: `Still catching my breath after ${prev.artist}'s "${prev.title}" — that groove hits totally differently on vinyl.`,
-      });
-    } else if (prev && idx === 1) {
-      turns.push({
-        host: hostA.name,
-        slot: "A",
-        text: `Wait—quick confession after "${prev.title}": that hook reminds me of late-night car rides with the windows halfway down.`,
-      });
-    } else if (prev) {
-      turns.push({
-        host: hostA.name,
-        slot: "A",
-        text: `From ${prev.artist}'s "${prev.title}" straight into our next sleeve on ${station}...`,
-      });
-    }
 
-    if (wikiFact) {
-      turns.push({
-        host: solo ? hostA.name : hostB.name,
-        slot: solo ? "A" : "B",
-        text: `Here's a favorite crate story on ${next.artist}'s "${next.title}": ${wikiFact.fact}`,
-      });
+    if (params.bridgeContext) {
+      const bc = params.bridgeContext;
+      if (solo) {
+        turns.push({
+          host: hostA.name,
+          slot: "A",
+          text: `Listener-paired transition right here on ${station}: stepping cleanly from "${bc.fromTitle}" by ${bc.fromArtist} into "${bc.toTitle}" by ${bc.toArtist}.`,
+        });
+      } else {
+        turns.push({
+          host: hostA.name,
+          slot: "A",
+          text: `Love this intentional pairing straight out of the crate—going from ${bc.fromArtist}'s "${bc.fromTitle}" right into "${bc.toTitle}".`,
+        });
+        turns.push({
+          host: hostB.name,
+          slot: "B",
+          text: wikiFact
+            ? `Wait till you hear the handoff into ${bc.toArtist}. ${wikiFact.fact}`
+            : `Look at how the mood shifts cleanly from "${bc.fromTitle}" into ${bc.toArtist}'s groove—rolling "${bc.toTitle}" next.`,
+        });
+      }
+    } else if (solo) {
+      const soloOptions: Array<Array<{ text: string }>> =
+        pacing === "short"
+          ? [
+              [{ text: `${prev ? `From "${prev.title}" into ` : ""}"${next.title}" by ${next.artist}${next.year ? ` (${next.year})` : ""}.` }],
+              [{ text: `Quick switch-up on ${station}: ${next.artist} with "${next.title}".` }],
+            ]
+          : [
+              [
+                { text: prev ? `Leaving "${prev.title}" behind—funny how much room ${prev.artist} leaves before the final hook.` : `Next record up on ${station}.` },
+                { text: wikiFact ? `Fun backstory on ${next.artist}'s "${next.title}": ${wikiFact.fact}` : `Answering it with "${next.title}" by ${next.artist}${next.album ? ` off "${next.album}"` : ""}.` },
+              ],
+              [
+                { text: prev ? `Always catch something new in "${prev.title}" when it plays loud.` : `Keeping the late-night stack moving.` },
+                { text: `${next.artist}'s "${next.title}"${next.year ? ` out of ${next.year}` : ""} is up right now.` },
+              ],
+            ];
+      const chosen = pickFreshClientEntry(soloOptions, (o) => o[0]?.text ?? "", recent);
+      for (const item of chosen) {
+        turns.push({ host: hostA.name, slot: "A", text: item.text });
+      }
+    } else if (pacing === "short") {
+      const shortOptions: Array<Array<{ slot: "A" | "B"; text: string }>> = [
+        [
+          { slot: "B", text: prev ? `Tough act to follow after "${prev.title}".` : `Cueing up our next record.` },
+          { slot: "A", text: `Good thing "${next.title}" by ${next.artist} is ready right behind it.` },
+        ],
+        [
+          { slot: "A", text: prev ? `Clean contrast out of ${prev.artist}.` : `Setting the next mood on ${station}.` },
+          { slot: "B", text: `Rolling "${next.title}" from ${next.artist}${next.year ? ` (${next.year})` : ""}.` },
+        ],
+        [
+          { slot: "B", text: `Drive-with-the-windows-down energy next with "${next.title}".` },
+          { slot: "A", text: `All yours, ${next.artist}.` },
+        ],
+      ];
+      const chosen = pickFreshClientEntry(shortOptions, (o) => o[0]?.text ?? "", recent);
+      for (const line of chosen) {
+        turns.push({ host: line.slot === "A" ? hostA.name : hostB.name, slot: line.slot, text: line.text });
+      }
     } else {
-      turns.push({
-        host: solo ? hostA.name : hostB.name,
-        slot: solo ? "A" : "B",
-        text: `Up next is "${next.title}" by ${next.artist}${next.album ? ` off "${next.album}"` : ""}${next.year ? ` (${next.year})` : ""} — turn it up just a hair!`,
-      });
-    }
-
-    if (!solo && (params.deepDive || params.banterLength === "deep" || idx % 2 === 1)) {
-      turns.push({
-        host: hostA.name,
-        slot: "A",
-        text: params.upcomingTrack
-          ? `Haha, keep your headphones on too because right after "${next.title}" we've got ${params.upcomingTrack.artist} queued in the crate!`
-          : `Haha, zero skips in this crate—let's spin "${next.title}" right now.`,
-      });
+      const richOptions: Array<Array<{ slot: "A" | "B"; text: string }>> = [
+        [
+          { slot: "A", text: prev ? `Notice how "${prev.title}" clears out the whole arrangement right before the last chorus?` : `Checking the next sleeve in our crate.` },
+          { slot: "B", text: wikiFact ? `Yes—and here's a cool note on "${next.title}": ${wikiFact.fact}` : `Pairing that with "${next.title}" by ${next.artist}${next.album ? ` off "${next.album}"` : ""} changes the whole room temperature.` },
+          ...(pacing === "long"
+            ? [{ slot: "A" as const, text: params.upcomingTrack ? `Stay tuned too—"${params.upcomingTrack.title}" by ${params.upcomingTrack.artist} is waiting right after.` : `Listen for how fast that rhythm locks in on "${next.title}".` }]
+            : []),
+        ],
+        [
+          { slot: "B", text: prev ? `Unpopular booth opinion: the outro of "${prev.title}" beats the main hook.` : `Taking a quick breather between sides.` },
+          { slot: "A", text: `Bold take! Wait till you hear how ${next.artist}'s "${next.title}"${next.year ? ` (${next.year})` : ""} answers it.` },
+          ...(pacing === "long"
+            ? [{ slot: "B" as const, text: wikiFact ? wikiFact.fact : `Honestly, sequencing those back to back is the easiest win all night.` }]
+            : []),
+        ],
+        [
+          { slot: "A", text: prev ? `I used to mishear the second verse of "${prev.title}" completely until last year.` : `Pulling a favorite out of the stack.` },
+          { slot: "B", text: `Haha, let's rescue you quickly with ${next.artist} and "${next.title}".` },
+          ...(pacing === "long"
+            ? [{ slot: "A" as const, text: wikiFact ? wikiFact.fact : `Put this one loud—"${next.title}" deserves full speakers.` }]
+            : []),
+        ],
+      ];
+      const chosen = pickFreshClientEntry(richOptions, (o) => o[0]?.text ?? "", recent);
+      for (const line of chosen) {
+        turns.push({ host: line.slot === "A" ? hostA.name : hostB.name, slot: line.slot, text: line.text });
+      }
     }
   }
 
@@ -500,6 +587,7 @@ export async function generateBreakSmart(payload: {
   stationFrequency?: string;
   stationTagline?: string;
   nonce?: string;
+  bridgeContext?: TransitionBridgeContext | null;
 }): Promise<BreakResponse | null> {
   if (hasBackendApi()) {
     try {

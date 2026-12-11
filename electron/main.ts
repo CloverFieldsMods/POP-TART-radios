@@ -147,6 +147,11 @@ async function createDesktopWindow(userDataDir: string): Promise<void> {
 
   Menu.setApplicationMenu(buildDesktopMenu(userDataDir));
 
+  const cleanChromeUserAgent = app.userAgentFallback
+    .replace(/\s+Electron\/[^\s]+/gi, "")
+    .replace(/\s+pop-studio\/[^\s]+/gi, "")
+    .trim();
+
   const win = new BrowserWindow({
     width: 1360,
     height: 880,
@@ -163,6 +168,38 @@ async function createDesktopWindow(userDataDir: string): Promise<void> {
       sandbox: true,
     },
   });
+
+  if (cleanChromeUserAgent) {
+    win.webContents.userAgent = cleanChromeUserAgent;
+  }
+
+  const ytSession = win.webContents.session;
+  ytSession.webRequest.onBeforeSendHeaders(
+    {
+      urls: [
+        "*://*.youtube.com/*",
+        "*://*.youtube-nocookie.com/*",
+        "*://*.ytimg.com/*",
+        "*://*.googlevideo.com/*",
+      ],
+    },
+    (details, callback) => {
+      const requestHeaders = { ...details.requestHeaders };
+      if (cleanChromeUserAgent) {
+        requestHeaders["User-Agent"] = cleanChromeUserAgent;
+      }
+      if (
+        (details.url.includes("youtube.com/embed") ||
+          details.url.includes("youtube-nocookie.com/embed")) &&
+        !requestHeaders["Referer"] &&
+        !requestHeaders["referer"] &&
+        serverUrl
+      ) {
+        requestHeaders["Referer"] = `${serverUrl}/`;
+      }
+      callback({ requestHeaders });
+    },
+  );
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("https://") || url.startsWith("http://")) {

@@ -1,900 +1,734 @@
-import { useState } from "react";
-import { motion } from "motion/react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { motion, useScroll, useTransform } from "motion/react";
 import {
+  ArrowDown,
   ArrowRight,
-  Car,
   CassetteTape,
-  ChevronRight,
   Disc,
   Disc3,
-  Download,
-  FolderOpen,
-  ListMusic,
   Mic,
-  Monitor,
   Play,
   Radio,
-  SlidersHorizontal,
-  Sparkles,
-  Users,
+  Square,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
-import heroRadioStudioImg from "../assets/images/hero_radio_studio_1796914406386.jpg";
-import showcaseCassetteDeckImg from "../assets/images/showcase_cassette_deck_1796914406447.jpg";
-import showcaseVinylBoothImg from "../assets/images/showcase_vinyl_booth_1796914408123.jpg";
-import type {
-  HostDuo,
-  PlayerDeckMode,
-  StudioSettings,
-  Track,
-} from "../types";
-
-interface ExeDownloadInfo {
-  url: string;
-  filename: string;
-  sizeBytes?: number;
-}
+import trailerHeroImg from "../assets/images/trailer_pastel_studio_hero_1796993747053.jpg";
+import trailerCrateImg from "../assets/images/trailer_vinyl_crate_pastel_1796993746360.jpg";
+import trailerBoothImg from "../assets/images/trailer_cohost_booth_pastel_1796993748524.jpg";
+import trailerDecksImg from "../assets/images/trailer_five_decks_pastel_1796993747008.jpg";
+import {
+  trailerAudio,
+  type TeaserPlaybackState,
+  type TrailerChapterIndex,
+} from "../lib/trailerAudio";
+import type { HostDuo, StudioSettings } from "../types";
 
 interface StartExperienceProps {
-  isDesktopApp: boolean;
-  exeDownload: ExeDownloadInfo | null;
   studioSettings: StudioSettings;
   hosts: HostDuo;
-  tracks: Track[];
   showName: string;
-  isBuildingPlaylist: boolean;
   prefersReducedMotion: boolean;
   onEnterStudio: () => void;
-  onResumeCrate: () => void;
-  onStartSampleShow: () => void;
-  onSelectDeckMode: (mode: PlayerDeckMode) => void;
-  onOpenHosts: () => void;
-  onOpenCustomizer: () => void;
-  onOpenConfigFolder?: () => void;
 }
 
-const DECK_CHOICES: Array<{
-  id: PlayerDeckMode;
+const CHAPTERS: Array<{
+  index: TrailerChapterIndex;
+  code: string;
   label: string;
-  caption: string;
-  icon: typeof Disc3;
-  tileClass: string;
 }> = [
+  { index: 0, code: "01", label: "Opening" },
+  { index: 1, code: "02", label: "The Crate" },
+  { index: 2, code: "03", label: "Co-Hosts" },
+  { index: 3, code: "04", label: "Three Decks" },
+];
+
+const SAMPLE_CUE_SHEET = [
+  { num: "01", artist: "Fleetwood Mac", title: "Dreams", length: "04:17" },
   {
-    id: "vinyl",
+    num: "02",
+    artist: "Daft Punk",
+    title: "Something About Us",
+    length: "03:51",
+  },
+  { num: "03", artist: "Sade", title: "Kiss of Life", length: "05:50" },
+  { num: "04", artist: "Tame Impala", title: "Borderline", length: "03:58" },
+];
+
+const DECK_VIGNETTES = [
+  {
+    num: "01",
     label: "Vinyl Turntable",
-    caption: "Weighted tonearm & colored wax pressings",
-    icon: Disc3,
+    detail: "33⅓ RPM · Tonearm cue",
     tileClass: "bento-amber",
+    icon: Disc3,
   },
   {
-    id: "cassette",
+    num: "02",
     label: "Cassette Deck",
-    caption: "Type II chrome tape & dual spool transport",
-    icon: CassetteTape,
+    detail: "Chrome tape · Dual spool",
     tileClass: "bento-sky",
+    icon: CassetteTape,
   },
   {
-    id: "cd",
-    label: "CD Jewel Tray",
-    caption: "Optical disc window & silver spinner",
-    icon: Disc,
+    num: "03",
+    label: "CD Transport",
+    detail: "Top-loading aluminum bay",
     tileClass: "bento-mint",
-  },
-  {
-    id: "radio",
-    label: "Radio LCD",
-    caption: "High-contrast studio tuner display",
-    icon: Radio,
-    tileClass: "bento-pink",
-  },
-  {
-    id: "carplay",
-    label: "CarPlay Head Unit",
-    caption: "Widescreen dashboard now-playing console",
-    icon: Car,
-    tileClass: "bento-lavender",
+    icon: Disc,
   },
 ];
 
+interface ParallaxMediaFrameProps {
+  src: string;
+  alt: string;
+  failed: boolean;
+  onError: () => void;
+  fallbackIcon: ReactNode;
+  fallbackCaption: string;
+  sceneKicker: string;
+  sceneTitle: string;
+  prefersReducedMotion: boolean;
+  aspectClassName?: string;
+}
+
+function ParallaxMediaFrame({
+  src,
+  alt,
+  failed,
+  onError,
+  fallbackIcon,
+  fallbackCaption,
+  sceneKicker,
+  sceneTitle,
+  prefersReducedMotion,
+  aspectClassName = "aspect-[16/9]",
+}: ParallaxMediaFrameProps) {
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const { scrollYProgress } = useScroll({
+    target: frameRef,
+    offset: ["start end", "end start"],
+  });
+
+  const scale = useTransform(scrollYProgress, [0, 0.5, 1], [1.06, 1.0, 1.03]);
+  const y = useTransform(scrollYProgress, [0, 1], [-14, 14]);
+
+  return (
+    <div
+      ref={frameRef}
+      className={`relative w-full ${aspectClassName} rounded-[28px] overflow-hidden border border-[var(--ps-border)] bg-[#E4DEF9] shadow-[0_24px_56px_-24px_rgba(24,20,56,0.22)]`}
+    >
+      {!failed ? (
+        <motion.img
+          src={src}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          onError={onError}
+          style={prefersReducedMotion ? undefined : { scale, y }}
+          className="w-full h-full object-cover will-change-transform"
+        />
+      ) : (
+        <div className="w-full h-full bg-gradient-to-br from-[#DCD4FB] via-[#ECE8FC] to-[#F9DFB8] flex flex-col items-center justify-center gap-3 p-6 text-center text-[#111318]">
+          <div className="w-14 h-14 rounded-2xl bg-white/80 flex items-center justify-center shadow-sm">
+            {fallbackIcon}
+          </div>
+          <p className="font-display text-base font-semibold">{fallbackCaption}</p>
+        </div>
+      )}
+
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent pointer-events-none"
+      />
+      <div className="absolute bottom-5 left-5 right-5 sm:bottom-7 sm:left-7 sm:right-7 text-white pointer-events-none">
+        <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-white/80 tabular-nums">
+          {sceneKicker}
+        </p>
+        <p className="mt-1 font-display text-lg sm:text-xl font-semibold leading-snug">
+          {sceneTitle}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export default function StartExperience({
-  isDesktopApp,
-  exeDownload,
   studioSettings,
   hosts,
-  tracks,
   showName,
-  isBuildingPlaylist,
   prefersReducedMotion,
   onEnterStudio,
-  onResumeCrate,
-  onStartSampleShow,
-  onSelectDeckMode,
-  onOpenHosts,
-  onOpenCustomizer,
-  onOpenConfigFolder,
 }: StartExperienceProps) {
-  const [previewMode, setPreviewMode] = useState<"auto" | "website" | "exe">(
-    "auto",
-  );
+  const [activeChapter, setActiveChapter] = useState<TrailerChapterIndex>(0);
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [teaserState, setTeaserState] = useState<TeaserPlaybackState>("idle");
   const [heroImgFailed, setHeroImgFailed] = useState(false);
-  const [vinylImgFailed, setVinylImgFailed] = useState(false);
-  const [cassetteImgFailed, setCassetteImgFailed] = useState(false);
-  const [desktopNotice, setDesktopNotice] = useState<string | null>(null);
+  const [crateImgFailed, setCrateImgFailed] = useState(false);
+  const [boothImgFailed, setBoothImgFailed] = useState(false);
+  const [decksImgFailed, setDecksImgFailed] = useState(false);
 
-  const showExeStartMenu =
-    previewMode === "exe" || (previewMode === "auto" && isDesktopApp);
+  const act0Ref = useRef<HTMLElement | null>(null);
+  const act1Ref = useRef<HTMLElement | null>(null);
+  const act2Ref = useRef<HTMLElement | null>(null);
+  const act3Ref = useRef<HTMLElement | null>(null);
+  const playedAutoTeaserRef = useRef(false);
+  const lastCuedChapterRef = useRef<TrailerChapterIndex | null>(null);
 
   const effectiveStationName = studioSettings.stationName.trim() || showName;
+  const stationFrequency = studioSettings.stationFrequency || "98.4 FM";
   const hostLine =
     studioSettings.hostFormat === "solo"
-      ? `${hosts[0].name} (Solo)`
+      ? hosts[0].name
       : `${hosts[0].name} & ${hosts[1].name}`;
 
-  const activeDeckChoice =
-    DECK_CHOICES.find((d) => d.id === studioSettings.deckMode) ?? DECK_CHOICES[0];
+  useEffect(() => {
+    trailerAudio.setTeaserStateListener(setTeaserState);
+    return () => {
+      trailerAudio.setTeaserStateListener(null);
+      trailerAudio.disableSound();
+    };
+  }, []);
 
-  const handleChooseConfigFolder = () => {
-    if (onOpenConfigFolder) {
-      onOpenConfigFolder();
+  useEffect(() => {
+    const refs: Array<{ idx: TrailerChapterIndex; el: HTMLElement | null }> = [
+      { idx: 0, el: act0Ref.current },
+      { idx: 1, el: act1Ref.current },
+      { idx: 2, el: act2Ref.current },
+      { idx: 3, el: act3Ref.current },
+    ];
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let bestIdx: TrailerChapterIndex | null = null;
+        let bestRatio = 0;
+
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const attr = entry.target.getAttribute("data-chapter");
+          const parsed = Number(attr);
+          if (
+            (parsed === 0 || parsed === 1 || parsed === 2 || parsed === 3) &&
+            entry.intersectionRatio >= bestRatio
+          ) {
+            bestRatio = entry.intersectionRatio;
+            bestIdx = parsed;
+          }
+        }
+
+        if (bestIdx !== null) {
+          setActiveChapter(bestIdx);
+        }
+      },
+      {
+        rootMargin: "-18% 0px -32% 0px",
+        threshold: [0.15, 0.35, 0.6],
+      },
+    );
+
+    for (const item of refs) {
+      if (item.el) observer.observe(item.el);
+    }
+
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!soundEnabled) {
+      lastCuedChapterRef.current = null;
       return;
     }
-    setDesktopNotice(
-      "Config folder access is available inside the Windows desktop app.",
-    );
+
+    if (lastCuedChapterRef.current !== activeChapter) {
+      lastCuedChapterRef.current = activeChapter;
+      trailerAudio.playChapterCue(activeChapter);
+
+      if (activeChapter === 2 && !playedAutoTeaserRef.current) {
+        playedAutoTeaserRef.current = true;
+        void trailerAudio.playHostTeaser(hosts, effectiveStationName);
+      }
+    }
+  }, [activeChapter, effectiveStationName, hosts, soundEnabled]);
+
+  const handleToggleSound = () => {
+    if (soundEnabled) {
+      setSoundEnabled(false);
+      playedAutoTeaserRef.current = false;
+      trailerAudio.disableSound();
+      return;
+    }
+
+    const ok = trailerAudio.enableSound(activeChapter);
+    if (ok) {
+      lastCuedChapterRef.current = activeChapter;
+      setSoundEnabled(true);
+      if (activeChapter === 2 && !playedAutoTeaserRef.current) {
+        playedAutoTeaserRef.current = true;
+        void trailerAudio.playHostTeaser(hosts, effectiveStationName);
+      }
+    }
   };
 
-  if (showExeStartMenu) {
-    const hardwareImageSrc =
-      studioSettings.deckMode === "cassette"
-        ? showcaseCassetteDeckImg
-        : showcaseVinylBoothImg;
-    const hardwareImageFailed =
-      studioSettings.deckMode === "cassette"
-        ? cassetteImgFailed
-        : vinylImgFailed;
+  const handlePlayHostTeaser = () => {
+    if (teaserState === "playing" || teaserState === "loading") {
+      trailerAudio.stopHostTeaser();
+      return;
+    }
 
-    return (
-      <motion.section
-        key="exe-start-menu"
-        aria-label="Desktop Studio Start Menu"
-        initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={prefersReducedMotion ? undefined : { opacity: 0, y: -8 }}
-        transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-        className="pt-2 sm:pt-4"
-      >
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          {/* Left Launcher Bento Card */}
-          <div className="lg:col-span-7 bento-lavender rounded-[28px] p-6 sm:p-9 flex flex-col justify-between gap-7">
-            <div>
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium opacity-75">
-                <span>{isDesktopApp ? "Desktop Studio" : "Desktop Launcher Preview"}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
-                  {studioSettings.stationFrequency || "98.4 FM"}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="truncate max-w-[220px]">{hostLine}</span>
-              </div>
+    if (!soundEnabled) {
+      const ok = trailerAudio.enableSound(2);
+      if (!ok) return;
+      lastCuedChapterRef.current = 2;
+      setSoundEnabled(true);
+    }
+    playedAutoTeaserRef.current = true;
+    void trailerAudio.playHostTeaser(hosts, effectiveStationName);
+  };
 
-              <h1 className="mt-3 font-display text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight leading-[1.06] [text-wrap:balance]">
-                {effectiveStationName}
-              </h1>
-              <p className="mt-2.5 text-sm sm:text-base opacity-80 max-w-xl leading-relaxed">
-                {studioSettings.stationTagline.trim() ||
-                  "Queue tracks or drop local audio folders, pick your deck hardware, and launch straight into a live hosted broadcast."}
-              </p>
-            </div>
+  const handleJumpToChapter = (chapter: TrailerChapterIndex) => {
+    const map = [
+      act0Ref.current,
+      act1Ref.current,
+      act2Ref.current,
+      act3Ref.current,
+    ];
+    map[chapter]?.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "start",
+    });
+  };
 
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={onEnterStudio}
-                  className="group flex items-center justify-between gap-3 px-5 py-4 rounded-[22px] bg-[#111318] hover:bg-[#232734] text-white text-left transition-colors shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111318]"
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold">New Broadcast</div>
-                    <div className="text-xs text-white/70 truncate">
-                      Build crate from songs or files
-                    </div>
-                  </div>
-                  <span className="w-8 h-8 rounded-full bg-white text-[#111318] flex items-center justify-center shrink-0 transition-transform group-hover:translate-x-0.5">
-                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                  </span>
-                </button>
+  const handleEnterStudioClean = () => {
+    trailerAudio.disableSound();
+    setSoundEnabled(false);
+    onEnterStudio();
+  };
 
-                <button
-                  type="button"
-                  disabled={isBuildingPlaylist}
-                  onClick={onStartSampleShow}
-                  className="group flex items-center justify-between gap-3 px-5 py-4 rounded-[22px] bg-white/90 hover:bg-white text-[#111318] text-left transition-colors shadow-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111318]"
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold">
-                      {isBuildingPlaylist ? "Loading Show…" : "Spin Sample Show"}
-                    </div>
-                    <div className="text-xs text-[#6B6D7C] truncate">
-                      Launch a curated 6-track mix
-                    </div>
-                  </div>
-                  <span className="w-8 h-8 rounded-full bg-[#111318]/8 text-[#111318] flex items-center justify-center shrink-0">
-                    <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                  </span>
-                </button>
-              </div>
+  const activeChapterInfo = CHAPTERS[activeChapter];
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {tracks.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={onResumeCrate}
-                    className="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-white/75 hover:bg-white text-[#111318] text-left transition-colors"
-                  >
-                    <ListMusic className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold whitespace-nowrap">
-                        Resume Crate
-                      </div>
-                      <div className="text-[11px] text-[#6B6D7C] font-mono tabular-nums">
-                        {tracks.length} tracks
-                      </div>
-                    </div>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={onOpenHosts}
-                  className="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-white/75 hover:bg-white text-[#111318] text-left transition-colors"
-                >
-                  <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold whitespace-nowrap">
-                      Co-Host Booth
-                    </div>
-                    <div className="text-[11px] text-[#6B6D7C] truncate">
-                      {hostLine}
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onOpenCustomizer}
-                  className="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-white/75 hover:bg-white text-[#111318] text-left transition-colors"
-                >
-                  <SlidersHorizontal className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold whitespace-nowrap">
-                      Station Setup
-                    </div>
-                    <div className="text-[11px] text-[#6B6D7C] truncate">
-                      {activeDeckChoice.label}
-                    </div>
-                  </div>
-                </button>
-
-                {tracks.length === 0 && (
-                  <button
-                    type="button"
-                    onClick={handleChooseConfigFolder}
-                    className="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-white/75 hover:bg-white text-[#111318] text-left transition-colors"
-                  >
-                    <FolderOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold whitespace-nowrap">
-                        Config Folder
-                      </div>
-                      <div className="text-[11px] text-[#6B6D7C] truncate">
-                        Open studio .env
-                      </div>
-                    </div>
-                  </button>
-                )}
-              </div>
-
-              {tracks.length > 0 && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={handleChooseConfigFolder}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium opacity-80 hover:opacity-100 transition-opacity"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Open Desktop Config Folder (.env)</span>
-                  </button>
-                </div>
-              )}
-
-              {desktopNotice && (
-                <p className="text-xs font-medium opacity-90">{desktopNotice}</p>
-              )}
-
-              {!isDesktopApp && (
-                <div className="pt-3 border-t border-black/10 flex flex-wrap items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDesktopNotice(null);
-                      setPreviewMode("website");
-                    }}
-                    className="text-xs font-semibold opacity-80 hover:opacity-100 transition-opacity whitespace-nowrap shrink-0"
-                  >
-                    ← Back to Studio Home
-                  </button>
-
-                  {exeDownload && (
-                    <a
-                      href={exeDownload.url}
-                      download={exeDownload.filename}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white text-[#111318] text-xs font-semibold shadow-sm whitespace-nowrap shrink-0"
-                    >
-                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Download Windows .EXE</span>
-                    </a>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Photo-Top + White Sheet Hardware Bay */}
-          <div className="lg:col-span-5 liquid-glass-surface rounded-[28px] overflow-hidden flex flex-col">
-            <div className="relative h-52 sm:h-60 w-full bg-black/10 overflow-hidden">
-              {!hardwareImageFailed ? (
-                <img
-                  src={hardwareImageSrc}
-                  alt={
-                    studioSettings.deckMode === "cassette"
-                      ? "Brushed aluminum cassette deck in studio lighting"
-                      : "Analog vinyl turntable and record crate"
-                  }
-                  referrerPolicy="no-referrer"
-                  onError={() => {
-                    if (studioSettings.deckMode === "cassette") {
-                      setCassetteImgFailed(true);
-                    } else {
-                      setVinylImgFailed(true);
-                    }
-                  }}
-                  className="w-full h-full object-cover transition-transform duration-500"
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-[var(--ps-muted)]">
-                  <activeDeckChoice.icon className="w-12 h-12" aria-hidden="true" />
-                </div>
-              )}
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent"
-              />
-              <div className="absolute bottom-7 left-5 right-5 text-white">
-                <div className="text-lg font-display font-semibold">
-                  {activeDeckChoice.label}
-                </div>
-                <div className="text-xs text-white/80">
-                  {activeDeckChoice.caption}
-                </div>
-              </div>
-            </div>
-
-            <div className="relative z-10 -mt-5 rounded-t-[24px] bg-[var(--ps-canvas)]/0 liquid-glass-surface border-0 shadow-none p-5 sm:p-6 flex-1 flex flex-col justify-between gap-4">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <span className="text-sm font-display font-semibold text-[var(--ps-ink)]">
-                    Select player deck
-                  </span>
-                  <span className="text-xs font-mono tabular-nums text-[var(--ps-muted)]">
-                    5 modes
-                  </span>
-                </div>
-
-                <div className="obsidian-dock rounded-full p-1.5 grid grid-cols-5 gap-1">
-                  {DECK_CHOICES.map((deck) => {
-                    const Icon = deck.icon;
-                    const selected = studioSettings.deckMode === deck.id;
-                    return (
-                      <button
-                        key={deck.id}
-                        type="button"
-                        onClick={() => onSelectDeckMode(deck.id)}
-                        title={deck.label}
-                        className={
-                          selected
-                            ? "flex flex-col items-center justify-center gap-0.5 py-2 px-1 rounded-full bg-white text-[#111318] text-[10px] font-semibold transition-colors"
-                            : "flex flex-col items-center justify-center gap-0.5 py-2 px-1 rounded-full text-white/70 hover:text-white text-[10px] font-medium transition-colors"
-                        }
-                      >
-                        <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span className="truncate max-w-full">
-                          {deck.id === "carplay"
-                            ? "CarPlay"
-                            : deck.id === "radio"
-                              ? "Radio"
-                              : deck.id === "cd"
-                                ? "CD"
-                                : deck.id === "cassette"
-                                  ? "Tape"
-                                  : "Vinyl"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-[var(--ps-border)] flex items-center justify-between gap-3 text-xs text-[var(--ps-muted)]">
-                <span>Press New Broadcast to queue tracks</span>
-                <button
-                  type="button"
-                  onClick={onEnterStudio}
-                  className="font-semibold text-[var(--ps-ink)] hover:underline whitespace-nowrap shrink-0"
-                >
-                  Open Crate →
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </motion.section>
-    );
-  }
-
-  /* Pastel Bento Studio Home (Browser Default) */
   return (
     <motion.section
-      key="cinematic-website"
-      aria-label="POP Studio broadcast landing"
-      initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
+      key="editorial-cinematic-trailer"
+      aria-label="POP Studio cinematic trailer"
+      initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       exit={prefersReducedMotion ? undefined : { opacity: 0, y: -8 }}
       transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-      className="space-y-8 sm:space-y-10"
+      className="relative space-y-16 sm:space-y-24 pb-16"
     >
-      {/* 1. Top Bento Split: Lavender Featured Broadcast Card + Photo-Sheet Preview Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left: Lavender Featured Hero */}
-        <div className="lg:col-span-7 bento-lavender rounded-[28px] p-6 sm:p-9 lg:p-10 flex flex-col justify-between gap-7">
-          <div>
-            <p className="text-xs font-medium opacity-80">
-              {studioSettings.stationFrequency || "98.4 FM"} · {hostLine} · 5 Hardware Decks
-            </p>
-            <h1 className="mt-3 font-display text-3xl sm:text-5xl lg:text-[48px] font-bold tracking-tight leading-[1.06] [text-wrap:balance]">
-              Turn any song list into a live broadcast.
-            </h1>
-            <p className="mt-4 text-sm sm:text-base opacity-85 max-w-xl leading-relaxed">
-              Drop in track titles, Spotify or Apple Music links, or your own audio files.{" "}
-              {studioSettings.hostFormat === "solo"
-                ? `${hosts[0].name} spins the crate`
-                : `${hosts[0].name} and ${hosts[1].name} spin the crate`}{" "}
-              with spoken liner notes, smooth fades, and tactile player decks.
-            </p>
-          </div>
-
-          <div className="space-y-5">
-            {/* Avatar / Host Lineup Preview Strip */}
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex -space-x-2" aria-hidden="true">
-                <span className="w-9 h-9 rounded-full bg-white text-[#111318] border-2 border-[#C7BCFD] flex items-center justify-center text-xs font-bold shadow-sm">
-                  {hosts[0].name.slice(0, 1).toUpperCase()}
-                </span>
-                {studioSettings.hostFormat === "duo" && (
-                  <span className="w-9 h-9 rounded-full bg-[#FFD482] text-[#111318] border-2 border-[#C7BCFD] flex items-center justify-center text-xs font-bold shadow-sm">
-                    {hosts[1].name.slice(0, 1).toUpperCase()}
-                  </span>
-                )}
-                <span className="w-9 h-9 rounded-full bg-[#111318] text-white border-2 border-[#C7BCFD] flex items-center justify-center text-[11px] font-semibold shadow-sm">
-                  5+
-                </span>
-              </div>
-              <div className="text-xs font-medium opacity-85">
-                Ready in booth · {effectiveStationName}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <motion.button
-                type="button"
-                whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
-                onClick={onEnterStudio}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-[#111318] hover:bg-[#232734] text-white text-sm font-semibold shadow-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111318]"
-              >
-                <span>{tracks.length > 0 ? "Open Studio Crate" : "Enter the Studio"}</span>
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
-              </motion.button>
-
-              <button
-                type="button"
-                disabled={isBuildingPlaylist}
-                onClick={onStartSampleShow}
-                className="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-white/90 hover:bg-white text-[#111318] text-sm font-semibold shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111318]"
-              >
-                <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                <span>{isBuildingPlaylist ? "Loading Show…" : "Spin Sample Show"}</span>
-              </button>
-
-              {tracks.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onResumeCrate}
-                  className="inline-flex items-center gap-2 px-4 py-3 rounded-full bg-white/60 hover:bg-white/85 text-[#111318] text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
-                >
-                  <span>Resume ({tracks.length})</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Photo-Top + Rising White Sheet Card */}
-        <div className="lg:col-span-5 liquid-glass-surface rounded-[28px] overflow-hidden flex flex-col">
-          <div className="relative h-56 sm:h-64 w-full bg-[#191624] overflow-hidden">
-            {!heroImgFailed ? (
-              <img
-                src={heroRadioStudioImg}
-                alt="Analog broadcast console, turntable, and studio microphones under warm lamp light"
-                referrerPolicy="no-referrer"
-                onError={() => setHeroImgFailed(true)}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="w-full h-full bg-gradient-to-br from-[#2B2542] to-[#171422]" />
-            )}
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent"
-            />
-            <div className="absolute top-4 right-4">
-              <button
-                type="button"
-                onClick={onOpenCustomizer}
-                aria-label="Open Studio Setup"
-                className="w-9 h-9 rounded-full bg-white/90 hover:bg-white text-[#111318] flex items-center justify-center shadow-md transition-colors"
-              >
-                <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div className="absolute bottom-7 left-5 right-5 text-white">
-              <p className="font-display text-xl font-semibold leading-tight">
-                {effectiveStationName}
-              </p>
-              <p className="text-xs text-white/80 mt-0.5">
-                Hosts: {hostLine}
-              </p>
-            </div>
-          </div>
-
-          <div className="relative z-10 -mt-5 rounded-t-[26px] bg-white dark:bg-[#18181E] p-5 sm:p-6 flex-1 flex flex-col justify-between gap-4">
-            <div className="w-9 h-1 rounded-full bg-black/10 dark:bg-white/15 mx-auto -mt-2 mb-1" aria-hidden="true" />
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-display font-semibold text-[var(--ps-ink)]">
-                Booth Quick Start
-              </span>
-              <span className="text-xs font-mono tabular-nums text-[var(--ps-muted)]">
-                {studioSettings.stationFrequency || "98.4 FM"}
-              </span>
-            </div>
-
-            <div className="divide-y divide-[var(--ps-border)]">
-              <button
-                type="button"
-                onClick={onEnterStudio}
-                className="w-full py-2.5 flex items-center gap-3 text-left group"
-              >
-                <span className="w-10 h-10 rounded-xl bento-lavender flex items-center justify-center shrink-0">
-                  <Sparkles className="w-4 h-4" aria-hidden="true" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold text-[var(--ps-ink)] truncate">
-                    Play Aurora Sound Quiz
-                  </span>
-                  <span className="block text-xs text-[var(--ps-muted)] truncate">
-                    Pick 3 anthems &amp; mood · auto-curates your crate
-                  </span>
-                </span>
-                <ChevronRight className="w-4 h-4 text-[var(--ps-muted)] group-hover:translate-x-0.5 transition-transform shrink-0" aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenHosts}
-                className="w-full py-2.5 flex items-center gap-3 text-left group"
-              >
-                <span className="w-10 h-10 rounded-xl bento-amber flex items-center justify-center shrink-0">
-                  <Mic className="w-4 h-4" aria-hidden="true" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold text-[var(--ps-ink)] truncate">
-                    Choose Co-Hosts &amp; Voices
-                  </span>
-                  <span className="block text-xs text-[var(--ps-muted)] truncate">
-                    {hostLine} · preview &amp; tune cadence
-                  </span>
-                </span>
-                <ChevronRight className="w-4 h-4 text-[var(--ps-muted)] group-hover:translate-x-0.5 transition-transform shrink-0" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. "Your Studio Plan" Pastel Bento Hardware Grid */}
-      <div className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-          <div>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--ps-ink)]">
-              Your studio decks
-            </h2>
-            <p className="text-sm text-[var(--ps-muted)]">
-              Pick the player look you want to broadcast on, or switch live while a track is spinning.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenCustomizer}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0 self-start sm:self-auto"
+      {/* Compact Editorial Trailer Bar (inline on mobile to respect sticky cap, sticky on sm+) */}
+      <div className="relative sm:sticky sm:top-20 z-10 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl sm:rounded-full liquid-glass-bar border">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="font-mono text-xs font-medium tabular-nums text-[var(--ps-ink)] whitespace-nowrap shrink-0">
+            {activeChapterInfo.code} / 04
+          </span>
+          <span aria-hidden="true" className="text-[var(--ps-muted)] text-xs">
+            ·
+          </span>
+          <span className="text-xs font-medium text-[var(--ps-muted)] truncate">
+            {activeChapterInfo.label}
+          </span>
+          <div
+            className="hidden md:flex items-center gap-1 pl-2 border-l border-[var(--ps-border)]"
+            role="navigation"
+            aria-label="Trailer chapters"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--ps-muted)]" aria-hidden="true" />
-            <span>Open Studio Setup</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-          {/* Warm Amber Vinyl Card */}
-          <div className="lg:col-span-5 bento-amber rounded-[28px] overflow-hidden flex flex-col justify-between">
-            <div className="p-6 pb-4 space-y-2">
-              <div className="text-xs font-medium opacity-75">
-                33⅓ RPM · Colored Wax
-              </div>
-              <h3 className="font-display text-2xl font-bold tracking-tight">
-                Vinyl Turntable
-              </h3>
-              <p className="text-sm opacity-85 leading-relaxed">
-                Automatic Discogs pressing lookups, album-matched ambient washes, and subtle needle-drop transitions.
-              </p>
-            </div>
-
-            <div className="px-6">
-              <div className="relative aspect-[16/9] rounded-2xl overflow-hidden bg-black/10">
-                {!vinylImgFailed ? (
-                  <img
-                    src={showcaseVinylBoothImg}
-                    alt="Colored vinyl record spinning on a precision studio turntable"
-                    referrerPolicy="no-referrer"
-                    onError={() => setVinylImgFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center opacity-50">
-                    <Disc3 className="w-10 h-10" aria-hidden="true" />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="p-6 pt-4 flex items-center justify-between gap-3">
-              <span className="text-xs font-medium opacity-80">
-                Tonearm physics
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectDeckMode("vinyl");
-                  onEnterStudio();
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#111318] text-white text-xs font-semibold hover:bg-[#232734] transition-colors whitespace-nowrap shrink-0"
-              >
-                <span>Use Vinyl</span>
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          {/* Sky Blue Cassette Card */}
-          <div className="lg:col-span-4 bento-sky rounded-[28px] overflow-hidden flex flex-col justify-between">
-            <div className="p-6 pb-4 space-y-2">
-              <div className="text-xs font-medium opacity-75">
-                Type II Chrome · Dual Spool
-              </div>
-              <h3 className="font-display text-2xl font-bold tracking-tight">
-                Cassette Deck
-              </h3>
-              <p className="text-sm opacity-85 leading-relaxed">
-                Live spinning magnetic tape reels, paper J-card track labels, and tactile deck transport keys.
-              </p>
-            </div>
-
-            <div className="px-6">
-              <div className="relative aspect-[16/9] rounded-2xl overflow-hidden bg-black/10">
-                {!cassetteImgFailed ? (
-                  <img
-                    src={showcaseCassetteDeckImg}
-                    alt="Analog brushed-aluminum stereo cassette deck with visible magnetic tape reels"
-                    referrerPolicy="no-referrer"
-                    onError={() => setCassetteImgFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center opacity-50">
-                    <CassetteTape className="w-10 h-10" aria-hidden="true" />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="p-6 pt-4 flex items-center justify-between gap-3">
-              <span className="text-xs font-medium opacity-80">
-                C-90 analog mode
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectDeckMode("cassette");
-                  onEnterStudio();
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#111318] text-white text-xs font-semibold hover:bg-[#232734] transition-colors whitespace-nowrap shrink-0"
-              >
-                <span>Use Tape</span>
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          {/* Right Stack: Mint + Pink + Lavender Compact Deck Tiles */}
-          <div className="lg:col-span-3 flex flex-col gap-4">
-            {DECK_CHOICES.slice(2).map((deck) => {
-              const Icon = deck.icon;
-              const active = studioSettings.deckMode === deck.id;
+            {CHAPTERS.map((chap) => {
+              const isCurrent = chap.index === activeChapter;
               return (
                 <button
-                  key={deck.id}
+                  key={chap.code}
                   type="button"
-                  onClick={() => {
-                    onSelectDeckMode(deck.id);
-                    onEnterStudio();
-                  }}
-                  className={`${deck.tileClass} rounded-[24px] p-5 text-left flex-1 flex items-center justify-between gap-3 transition-transform active:scale-[0.98] ${
-                    active ? "ring-2 ring-[#111318]" : ""
-                  }`}
+                  onClick={() => handleJumpToChapter(chap.index)}
+                  aria-label={`Jump to chapter ${chap.code}: ${chap.label}`}
+                  className={
+                    isCurrent
+                      ? "px-2.5 py-1 rounded-full bg-[#111318] text-white font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0 transition-colors"
+                      : "px-2.5 py-1 rounded-full text-[var(--ps-muted)] hover:text-[var(--ps-ink)] font-mono text-[11px] font-medium tabular-nums whitespace-nowrap shrink-0 transition-colors"
+                  }
                 >
-                  <div className="min-w-0">
-                    <div className="font-display text-lg font-bold leading-tight">
-                      {deck.label}
-                    </div>
-                    <div className="text-xs opacity-80 mt-0.5 leading-snug">
-                      {deck.caption}
-                    </div>
-                  </div>
-                  <span className="w-10 h-10 rounded-full bg-white/85 text-[#111318] flex items-center justify-center shrink-0 shadow-sm">
-                    <Icon className="w-4 h-4" aria-hidden="true" />
-                  </span>
+                  {chap.code}
                 </button>
               );
             })}
           </div>
         </div>
+
+        <div className="flex items-center gap-2 shrink-0 ml-auto">
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            aria-pressed={soundEnabled}
+            className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-full liquid-glass-control text-xs font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+          >
+            {soundEnabled ? (
+              <Volume2 className="w-3.5 h-3.5 text-[var(--ps-ink)]" aria-hidden="true" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5 text-[var(--ps-muted)]" aria-hidden="true" />
+            )}
+            <span>{soundEnabled ? "Sound On" : "Sound Off"}</span>
+            {soundEnabled && !prefersReducedMotion && (
+              <span className="inline-flex items-end gap-0.5 h-3" aria-hidden="true">
+                <span className="w-0.5 h-2 bg-[#111318] dark:bg-white rounded-full animate-bounce" />
+                <span
+                  className="w-0.5 h-3 bg-[#111318] dark:bg-white rounded-full animate-bounce"
+                  style={{ animationDelay: "120ms" }}
+                />
+                <span
+                  className="w-0.5 h-1.5 bg-[#111318] dark:bg-white rounded-full animate-bounce"
+                  style={{ animationDelay: "240ms" }}
+                />
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleEnterStudioClean}
+            className="inline-flex items-center gap-2 min-h-[40px] px-5 py-2 rounded-full bg-[#111318] hover:bg-[#232734] text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+          >
+            <span>Enter Studio</span>
+            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
-      {/* 3. White Profile-Style Capabilities & Desktop App Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left: Clean White Card with 3 Pastel Metric Tiles + Hairline Feature Rows */}
-        <div className="lg:col-span-7 liquid-glass-surface rounded-[28px] p-6 sm:p-8 flex flex-col justify-between gap-6">
-          <div className="grid grid-cols-3 gap-3">
-            <div className="bento-mint rounded-2xl p-4">
-              <div className="text-xs font-medium opacity-75">Player Decks</div>
-              <div className="mt-1 font-display text-2xl sm:text-3xl font-bold tabular-nums">
-                5
-              </div>
-            </div>
-            <div className="bento-sky rounded-2xl p-4">
-              <div className="text-xs font-medium opacity-75">Co-Hosts</div>
-              <div className="mt-1 font-display text-2xl sm:text-3xl font-bold tabular-nums">
-                {studioSettings.hostFormat === "solo" ? "Solo" : "Duo"}
-              </div>
-            </div>
-            <div className="bento-amber rounded-2xl p-4">
-              <div className="text-xs font-medium opacity-75">Mix Export</div>
-              <div className="mt-1 font-display text-2xl sm:text-3xl font-bold">
-                WAV
-              </div>
-            </div>
-          </div>
+      {/* ACT I: Opening Title Frame */}
+      <article
+        ref={act0Ref}
+        data-chapter="0"
+        className="scroll-mt-36 space-y-8 sm:space-y-10"
+      >
+        <div className="max-w-4xl space-y-4">
+          <p className="text-xs sm:text-sm font-medium text-[var(--ps-muted)]">
+            {effectiveStationName}
+            <span aria-hidden="true" className="mx-2">·</span>
+            <span className="font-mono tabular-nums">{stationFrequency}</span>
+            <span aria-hidden="true" className="mx-2">·</span>
+            <span>Hosted Broadcast Trailer</span>
+          </p>
 
-          <div className="divide-y divide-[var(--ps-border)]">
-            <div className="py-3.5 first:pt-0 flex items-start gap-3.5">
-              <span className="w-9 h-9 rounded-full liquid-glass-subtle flex items-center justify-center text-xs font-mono font-semibold text-[var(--ps-ink)] shrink-0">
-                01
-              </span>
-              <div className="min-w-0 flex-1">
-                <h3 className="font-display text-base font-semibold text-[var(--ps-ink)]">
-                  Flexible Song Matching
-                </h3>
-                <p className="text-xs sm:text-sm text-[var(--ps-muted)] mt-0.5 leading-relaxed">
-                  Type tracks in any natural order—Song - Artist, Artist - Song, or Spotify and Apple links—and queue them into a show.
-                </p>
-              </div>
-            </div>
+          <h1 className="font-display text-[clamp(2.5rem,5.5vw,4.35rem)] font-bold tracking-tight leading-[1.03] text-[var(--ps-ink)] [text-wrap:balance]">
+            Any song list, spun live on air.
+          </h1>
 
-            <div className="py-3.5 flex items-start gap-3.5">
-              <span className="w-9 h-9 rounded-full liquid-glass-subtle flex items-center justify-center text-xs font-mono font-semibold text-[var(--ps-ink)] shrink-0">
-                02
-              </span>
-              <div className="min-w-0 flex-1">
-                <h3 className="font-display text-base font-semibold text-[var(--ps-ink)]">
-                  Consistent Spoken Co-Hosts
-                </h3>
-                <p className="text-xs sm:text-sm text-[var(--ps-muted)] mt-0.5 leading-relaxed">
-                  Pick solo or duo radio personalities with locked voices across every break, sharing track stories and station sign-offs.
-                </p>
-              </div>
-            </div>
+          <p className="text-base sm:text-lg text-[var(--ps-muted)] max-w-[62ch] leading-relaxed">
+            Drop in track titles, streaming links, or local audio files.{" "}
+            {studioSettings.hostFormat === "solo"
+              ? `${hosts[0].name} steps into the booth`
+              : `${hosts[0].name} and ${hosts[1].name} step into the booth`}{" "}
+            with spoken liner notes, smooth crossfades, and five tactile decks.
+          </p>
 
-            <div className="py-3.5 last:pb-0 flex items-start gap-3.5">
-              <span className="w-9 h-9 rounded-full liquid-glass-subtle flex items-center justify-center text-xs font-mono font-semibold text-[var(--ps-ink)] shrink-0">
-                03
-              </span>
-              <div className="min-w-0 flex-1">
-                <h3 className="font-display text-base font-semibold text-[var(--ps-ink)]">
-                  Full Audio &amp; Mix Export
-                </h3>
-                <p className="text-xs sm:text-sm text-[var(--ps-muted)] mt-0.5 leading-relaxed">
-                  Drop local MP3, M4A, WAV, or FLAC files for full-length spins, then export your hosted radio broadcast as a WAV mix.
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Windows Desktop Booth Card */}
-        <div className="lg:col-span-5 liquid-glass-surface rounded-[28px] p-6 sm:p-8 flex flex-col justify-between gap-6">
-          <div>
-            <div className="w-11 h-11 rounded-2xl bento-pink flex items-center justify-center mb-4">
-              <Monitor className="w-5 h-5" aria-hidden="true" />
-            </div>
-            <p className="text-xs font-medium text-[var(--ps-muted)]">
-              Windows Desktop App · Standalone Booth
-            </p>
-            <h2 className="mt-1.5 font-display text-2xl font-bold tracking-tight text-[var(--ps-ink)]">
-              Run POP Studio as a dedicated desktop booth.
-            </h2>
-            <p className="mt-2 text-sm text-[var(--ps-muted)] leading-relaxed">
-              Opens straight into the desktop launcher for instant crate spinning, local .env key access, and standalone playback.
-            </p>
-          </div>
-
-          <div className="space-y-2.5 pt-2 border-t border-[var(--ps-border)]">
+          <div className="pt-2 flex flex-wrap items-center gap-5">
             <button
               type="button"
-              onClick={() => setPreviewMode("exe")}
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-full liquid-glass-control text-xs sm:text-sm font-semibold text-[var(--ps-ink)] whitespace-nowrap"
+              onClick={handleEnterStudioClean}
+              className="inline-flex items-center gap-2.5 min-h-[44px] px-7 py-3 rounded-full bg-[#111318] hover:bg-[#232734] text-white text-sm font-semibold shadow-md transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
             >
-              <Sparkles className="w-4 h-4 text-[var(--ps-muted)]" aria-hidden="true" />
-              <span>Preview Desktop Launcher</span>
+              <span>Enter Studio</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
 
-            {exeDownload && (
-              <a
-                href={exeDownload.url}
-                download={exeDownload.filename}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-full bg-[#111318] hover:bg-[#232734] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shadow-sm"
-              >
-                <Download className="w-4 h-4" aria-hidden="true" />
-                <span>
-                  Download {exeDownload.filename}
-                  {exeDownload.sizeBytes
-                    ? ` (${Math.round(exeDownload.sizeBytes / (1024 * 1024))} MB)`
-                    : ""}
-                </span>
-              </a>
-            )}
+            <button
+              type="button"
+              onClick={() => handleJumpToChapter(1)}
+              className="inline-flex items-center gap-2 min-h-[44px] px-2 text-xs sm:text-sm font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>Scroll the reel</span>
+              <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
           </div>
         </div>
-      </div>
+
+        <ParallaxMediaFrame
+          src={trailerHeroImg}
+          alt="Sunlit minimalist broadcast studio with pastel lavender walls, analog turntable, and dual microphones"
+          failed={heroImgFailed}
+          onError={() => setHeroImgFailed(true)}
+          fallbackIcon={<Radio className="w-6 h-6 text-[#111318]" aria-hidden="true" />}
+          fallbackCaption={`${effectiveStationName} · Studio Booth`}
+          sceneKicker="Scene 01 · Morning Broadcast Booth"
+          sceneTitle="Analog warmth meets live AI co-hosting"
+          prefersReducedMotion={prefersReducedMotion}
+        />
+      </article>
+
+      {/* ACT II: The Crate & Song Matching */}
+      <article
+        ref={act1Ref}
+        data-chapter="1"
+        className="scroll-mt-36 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch pt-4 border-t border-[var(--ps-border)]"
+      >
+        <div className="lg:col-span-5 flex flex-col justify-between gap-8 py-2">
+          <div className="space-y-3">
+            <p className="font-mono text-xs font-medium tabular-nums text-[var(--ps-muted)]">
+              02 · Crate &amp; Song Matching
+            </p>
+            <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight leading-[1.1] text-[var(--ps-ink)] [text-wrap:balance]">
+              Type songs in any order. We pull the pressing.
+            </h2>
+            <p className="text-sm sm:text-base text-[var(--ps-muted)] leading-relaxed max-w-[54ch]">
+              Paste plain track names, Apple Music or Spotify links, or drag local MP3, WAV, and FLAC files directly into the crate. Artwork, release years, and playable streams align automatically.
+            </p>
+          </div>
+
+          <div className="liquid-glass-surface rounded-[24px] p-5 sm:p-6 space-y-1">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--ps-border)] text-xs text-[var(--ps-muted)]">
+              <span className="font-medium text-[var(--ps-ink)]">Sample Broadcast Cue Sheet</span>
+              <span className="font-mono tabular-nums">4 tracks</span>
+            </div>
+            <div className="divide-y divide-[var(--ps-border)]">
+              {SAMPLE_CUE_SHEET.map((row, idx) => (
+                <motion.div
+                  key={row.num}
+                  initial={prefersReducedMotion ? false : { opacity: 0, x: -10 }}
+                  whileInView={{ opacity: 1, x: 0 }}
+                  viewport={{ once: true, amount: 0.4 }}
+                  transition={{
+                    duration: 0.35,
+                    delay: prefersReducedMotion ? 0 : idx * 0.06,
+                    ease: [0.16, 1, 0.3, 1],
+                  }}
+                  className="py-3 last:pb-0 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-baseline gap-3 min-w-0">
+                    <span className="font-mono text-xs tabular-nums text-[var(--ps-muted)] shrink-0">
+                      {row.num}
+                    </span>
+                    <div className="min-w-0 truncate text-sm">
+                      <span className="font-semibold text-[var(--ps-ink)]">
+                        {row.title}
+                      </span>
+                      <span aria-hidden="true" className="mx-1.5 text-[var(--ps-muted)]">
+                        ·
+                      </span>
+                      <span className="text-[var(--ps-muted)]">{row.artist}</span>
+                    </div>
+                  </div>
+                  <span className="font-mono text-xs tabular-nums text-[var(--ps-muted)] shrink-0">
+                    {row.length}
+                  </span>
+                </motion.div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-7 flex">
+          <ParallaxMediaFrame
+            src={trailerCrateImg}
+            alt="Pastel lavender, butter-yellow, and sky-blue vinyl sleeves arranged beside a white turntable and handwritten tracklist"
+            failed={crateImgFailed}
+            onError={() => setCrateImgFailed(true)}
+            fallbackIcon={<Disc3 className="w-6 h-6 text-[#111318]" aria-hidden="true" />}
+            fallbackCaption="Vinyl Crate & Track Matching"
+            sceneKicker="Scene 02 · The Record Crate"
+            sceneTitle="Sleeve art, Discogs pressings, and local audio files"
+            prefersReducedMotion={prefersReducedMotion}
+            aspectClassName="aspect-[16/9] lg:aspect-auto lg:h-full lg:min-h-[440px]"
+          />
+        </div>
+      </article>
+
+      {/* ACT III: The Co-Host Booth */}
+      <article
+        ref={act2Ref}
+        data-chapter="2"
+        className="scroll-mt-36 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch pt-4 border-t border-[var(--ps-border)]"
+      >
+        <div className="lg:col-span-7 flex order-2 lg:order-1">
+          <ParallaxMediaFrame
+            src={trailerBoothImg}
+            alt="Two studio radio hosts conversing across a sunlit white desk with broadcast microphones and pastel curtains"
+            failed={boothImgFailed}
+            onError={() => setBoothImgFailed(true)}
+            fallbackIcon={<Mic className="w-6 h-6 text-[#111318]" aria-hidden="true" />}
+            fallbackCaption={`${hostLine} · On Air`}
+            sceneKicker={`Scene 03 · ${hostLine}`}
+            sceneTitle="Consistent host voices across every break"
+            prefersReducedMotion={prefersReducedMotion}
+            aspectClassName="aspect-[16/9] lg:aspect-auto lg:h-full lg:min-h-[440px]"
+          />
+        </div>
+
+        <div className="lg:col-span-5 order-1 lg:order-2 bento-lavender rounded-[28px] p-6 sm:p-8 flex flex-col justify-between gap-6">
+          <div className="space-y-3">
+            <p className="font-mono text-xs font-medium tabular-nums opacity-75">
+              03 · Spoken Liner Notes · {hostLine}
+            </p>
+            <h2 className="font-display text-3xl font-bold tracking-tight leading-[1.1] [text-wrap:balance]">
+              Voices that carry the room between records.
+            </h2>
+            <p className="text-sm opacity-85 leading-relaxed">
+              Choose a solo presenter or a co-host duo with locked voices, pacing, and studio humor—introducing songs, sharing backstory, and fading smoothly back into the music.
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-white/80 dark:bg-black/25 p-4 sm:p-5 space-y-3 border border-black/5">
+            <div className="space-y-1">
+              <div className="text-[11px] font-mono font-semibold opacity-70">
+                {hosts[0].name}
+              </div>
+              <p className="text-xs sm:text-sm leading-relaxed">
+                “Spinning up your evening crate on {effectiveStationName}—starting with warm analog keys before the needle drops.”
+              </p>
+            </div>
+            {studioSettings.hostFormat === "duo" && (
+              <div className="pt-3 border-t border-black/10 space-y-1">
+                <div className="text-[11px] font-mono font-semibold opacity-70">
+                  {hosts[1].name}
+                </div>
+                <p className="text-xs sm:text-sm leading-relaxed">
+                  “Volume’s up, fade’s set. Drop your tracklist anytime and we’ll keep the booth running.”
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <button
+              type="button"
+              onClick={handlePlayHostTeaser}
+              className="inline-flex items-center gap-2 min-h-[42px] px-5 py-2.5 rounded-full bg-[#111318] hover:bg-[#232734] text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111318]"
+            >
+              {teaserState === "playing" || teaserState === "loading" ? (
+                <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+              ) : (
+                <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+              )}
+              <span>
+                {teaserState === "loading"
+                  ? "Loading Voice…"
+                  : teaserState === "playing"
+                    ? "Stop Host Teaser"
+                    : "Play Host Teaser"}
+              </span>
+            </button>
+
+            <div
+              className="flex items-end gap-1 h-5 px-2"
+              aria-hidden="true"
+            >
+              {[10, 16, 12, 18, 14, 17, 9, 15].map((heightPx, idx) => (
+                <span
+                  key={idx}
+                  className={
+                    teaserState === "playing" && !prefersReducedMotion
+                      ? "w-1 rounded-full bg-current opacity-85 animate-pulse"
+                      : "w-1 rounded-full bg-current opacity-30"
+                  }
+                  style={{
+                    height: `${teaserState === "playing" ? heightPx : 6}px`,
+                    animationDelay: `${idx * 90}ms`,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      </article>
+
+      {/* ACT IV: Three Tactile Decks */}
+      <article
+        ref={act3Ref}
+        data-chapter="3"
+        className="scroll-mt-36 space-y-8 pt-4 border-t border-[var(--ps-border)]"
+      >
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="space-y-2 max-w-2xl">
+            <p className="font-mono text-xs font-medium tabular-nums text-[var(--ps-muted)]">
+              04 · Broadcast Hardware
+            </p>
+            <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight leading-[1.1] text-[var(--ps-ink)] [text-wrap:balance]">
+              Three tactile decks. Switch mid-song.
+            </h2>
+          </div>
+          <p className="text-sm text-[var(--ps-muted)] max-w-md leading-relaxed">
+            Move seamlessly between colored wax vinyl, dual-spool clear cassette, and brushed top-loading CD transport.
+          </p>
+        </div>
+
+        <ParallaxMediaFrame
+          src={trailerDecksImg}
+          alt="Overhead studio arrangement of a translucent lavender vinyl turntable, clear cassette shell, and brushed silver CD transport"
+          failed={decksImgFailed}
+          onError={() => setDecksImgFailed(true)}
+          fallbackIcon={<CassetteTape className="w-6 h-6 text-[#111318]" aria-hidden="true" />}
+          fallbackCaption="Three Hardware Broadcast Decks"
+          sceneKicker="Scene 04 · Tactile Hardware"
+          sceneTitle="Vinyl, Cassette, and Top-Loading CD"
+          prefersReducedMotion={prefersReducedMotion}
+        />
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          {DECK_VIGNETTES.map((deck, idx) => {
+            const Icon = deck.icon;
+            return (
+              <motion.div
+                key={deck.num}
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 14 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.3 }}
+                transition={{
+                  duration: 0.35,
+                  delay: prefersReducedMotion ? 0 : idx * 0.05,
+                  ease: [0.16, 1, 0.3, 1],
+                }}
+                className={`${deck.tileClass} rounded-[22px] p-4 sm:p-5 flex flex-col justify-between gap-4`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-medium tabular-nums opacity-70">
+                    {deck.num}
+                  </span>
+                  <Icon className="w-4 h-4 opacity-80" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold leading-snug">
+                    {deck.label}
+                  </h3>
+                  <p className="text-xs opacity-80 mt-0.5">{deck.detail}</p>
+                </div>
+              </motion.div>
+            );
+          })}
+        </div>
+      </article>
+
+      {/* Finale Curtain Call */}
+      <footer className="liquid-glass-surface rounded-[32px] px-6 py-14 sm:py-20 text-center space-y-6">
+        <p className="text-xs font-medium text-[var(--ps-muted)]">
+          {effectiveStationName}
+          <span aria-hidden="true" className="mx-2">·</span>
+          <span className="font-mono tabular-nums">{stationFrequency}</span>
+        </p>
+
+        <h2 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[var(--ps-ink)] [text-wrap:balance]">
+          Your booth is waiting.
+        </h2>
+
+        <p className="text-sm sm:text-base text-[var(--ps-muted)] max-w-lg mx-auto leading-relaxed">
+          Queue a tracklist, drop your local audio folder, or let the studio curate a broadcast in seconds.
+        </p>
+
+        <div className="pt-2">
+          <button
+            type="button"
+            onClick={handleEnterStudioClean}
+            className="inline-flex items-center gap-2.5 min-h-[48px] px-8 py-3.5 rounded-full bg-[#111318] hover:bg-[#232734] text-white text-sm sm:text-base font-semibold shadow-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+          >
+            <span>Enter Studio</span>
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <p className="pt-4 text-xs text-[var(--ps-muted)]">
+          Hosted Audio
+          <span aria-hidden="true" className="mx-2">·</span>
+          Vinyl Physics
+          <span aria-hidden="true" className="mx-2">·</span>
+          WAV Mix Export
+        </p>
+      </footer>
     </motion.section>
   );
 }

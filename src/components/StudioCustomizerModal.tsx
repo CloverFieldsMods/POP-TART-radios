@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   AudioLines,
-  Car,
   CassetteTape,
   Check,
   Disc,
@@ -260,14 +259,12 @@ export default function StudioCustomizerModal({
                     <p className="text-xs font-semibold text-[var(--ps-muted)] mb-2">
                       Player Deck Look
                     </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       {(
                         [
                           { id: "vinyl", label: "Vinyl Deck", desc: "33⅓ RPM & tonearm", Icon: Disc3 },
-                          { id: "cassette", label: "Cassette", desc: "Analog tape deck", Icon: CassetteTape },
-                          { id: "cd", label: "CD Player", desc: "Spinning jewel disc", Icon: Disc },
-                          { id: "radio", label: "Radio LCD", desc: "FM RDS tuner display", Icon: Radio },
-                          { id: "carplay", label: "CarPlay", desc: "In-dash touchscreen", Icon: Car },
+                          { id: "cassette", label: "Cassette", desc: "Clear shell tape", Icon: CassetteTape },
+                          { id: "cd", label: "CD Player", desc: "Top-loading disc bay", Icon: Disc },
                         ] as Array<{
                           id: PlayerDeckMode;
                           label: string;
@@ -721,8 +718,8 @@ export default function StudioCustomizerModal({
                           },
                           {
                             id: "balanced",
-                            label: "Balanced Banter",
-                            desc: "~15s natural studio chat",
+                            label: "Dynamic Mix",
+                            desc: "Varies naturally between quick drops & long chats",
                           },
                           {
                             id: "deep",

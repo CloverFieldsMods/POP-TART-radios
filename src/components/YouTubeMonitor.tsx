@@ -86,6 +86,7 @@ function loadYouTubeIframeApi(): Promise<YTGlobal> {
       script.src = "https://www.youtube.com/iframe_api";
       script.async = true;
       script.onerror = () => {
+        script.remove();
         ytApiPromise = null;
         reject(new Error("Failed to load YouTube IFrame API."));
       };
@@ -185,6 +186,20 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
       watchdogTimerRef.current = window.setTimeout(() => {
         try {
           const state = player.getPlayerState();
+          if (state === 3) {
+            // Still buffering — grant one extra grace window before treating as stalled
+            watchdogTimerRef.current = window.setTimeout(() => {
+              try {
+                const lateState = player.getPlayerState();
+                if (lateState !== 1 && lateState !== 2) {
+                  callbacksRef.current.onError?.(150);
+                }
+              } catch {
+                callbacksRef.current.onError?.(150);
+              }
+            }, 6000);
+            return;
+          }
           if (state !== 1 && state !== 2) {
             callbacksRef.current.onError?.(150);
           }

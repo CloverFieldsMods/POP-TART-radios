@@ -7,7 +7,6 @@ const EDGE_TTS_TIMEOUT_MS = 15_000;
 const EDGE_TTS_IDLE_CLOSE_MS = 120_000;
 const EDGE_TTS_MIN_GAP_MS = 35;
 const EDGE_OUTPUT_FORMAT = "audio-24khz-96kbitrate-mono-mp3";
-const MAX_BEATS_PER_TURN = 3;
 
 export interface SynthesizedBanterAudio {
   audio: string | null;
@@ -84,9 +83,10 @@ function stripExpressiveSpeechMarkup(text: string): string {
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/\[[^\]]*\]/g, "")
+    .replace(/^\s*<(?:breath|sigh)>\s*/gi, "")
     .replace(/<(?:laugh|chuckle)>/gi, "Haha, ")
     .replace(/<gasp>/gi, "Whoa, ")
-    .replace(/<(?:breath|sigh)>/gi, "... ")
+    .replace(/<(?:breath|sigh)>/gi, ", ")
     .replace(/\|(yeah|mhm|oh|uh-huh|right)\|/gi, (_m, tok: string) => {
       const lower = tok.toLowerCase();
       if (lower === "mhm") return "Mm-hmm, ";
@@ -99,143 +99,6 @@ function stripExpressiveSpeechMarkup(text: string): string {
     .replace(/\s+/g, " ")
     .replace(/\s+([,.;!?])/g, "$1")
     .trim();
-}
-
-interface ExpressiveBeat {
-  text: string;
-  rateDeltaPct: number;
-  pitchDeltaHz: number;
-}
-
-const REACTION_OPENERS_RE =
-  /^(?:haha|hehe|whoa|wait|oh|okay|ok|honestly|seriously|yeah|mm-hmm|right|fair|guilty|totally|listen)\b/i;
-
-/**
- * Breaks a host turn into 1-3 natural conversational beats (reaction / setup / question / punchline)
- * so every beat can be synthesized with its own single-<prosody> contour over the open socket.
- */
-function buildExpressiveBeats(rawText: string): ExpressiveBeat[] {
-  const normalized = rawText
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/\[[^\]]*\]/g, "")
-    .replace(/<(?:laugh|chuckle)>/gi, "Haha, ")
-    .replace(/<gasp>/gi, "Whoa— ")
-    .replace(/<(?:breath|sigh)>/gi, "... ")
-    .replace(/\|(yeah|mhm|oh|uh-huh|right)\|/gi, (_m, tok: string) => {
-      const lower = tok.toLowerCase();
-      if (lower === "mhm") return "Mm-hmm, ";
-      return `${lower.charAt(0).toUpperCase()}${lower.slice(1)}, `;
-    })
-    .replace(/\|([a-zA-Z-]{1,14})\|/g, "$1")
-    .replace(/<[^>]+>/g, "")
-    .replace(/\*+/g, "")
-    .replace(/\s+/g, " ")
-    .replace(/\s+([,.;!?])/g, "$1")
-    .trim();
-
-  if (!normalized || !/[a-zA-Z0-9]/.test(normalized)) {
-    return [];
-  }
-
-  // First split on sentence boundaries (! ? .) keeping punctuation attached
-  const sentenceSplit = normalized
-    .split(/(?<=[.!?]["']?)\s+/)
-    .map((s) => s.trim())
-    .filter((s) => /[a-zA-Z0-9]/.test(s));
-
-  // Further split long single sentences on em-dashes (—) or leading reaction commas when both halves are substantial
-  const rawClauses: string[] = [];
-  for (const sentence of sentenceSplit) {
-    if (sentence.includes("—") && sentence.length >= 42) {
-      const dashParts = sentence
-        .split(/\s*—\s*/)
-        .map((p) => p.trim())
-        .filter((p) => /[a-zA-Z0-9]/.test(p));
-      if (
-        dashParts.length === 2 &&
-        dashParts[0].length >= 10 &&
-        dashParts[1].length >= 16
-      ) {
-        rawClauses.push(`${dashParts[0]}—`, dashParts[1]);
-        continue;
-      }
-    }
-    if (sentence.length >= 52 && REACTION_OPENERS_RE.test(sentence)) {
-      const commaIdx = sentence.indexOf(", ");
-      if (commaIdx >= 7 && commaIdx <= 34 && sentence.length - commaIdx >= 24) {
-        rawClauses.push(
-          sentence.slice(0, commaIdx + 1).trim(),
-          sentence.slice(commaIdx + 2).trim(),
-        );
-        continue;
-      }
-    }
-    rawClauses.push(sentence);
-  }
-
-  // Merge tiny standalone fragments (< 14 chars without ! or ?) into adjacent clauses
-  const mergedClauses: string[] = [];
-  for (const clause of rawClauses) {
-    const prev = mergedClauses[mergedClauses.length - 1];
-    const isStrongShortHook =
-      clause.endsWith("!") ||
-      clause.endsWith("?") ||
-      REACTION_OPENERS_RE.test(clause);
-    if (
-      prev &&
-      ((clause.length < 14 && !isStrongShortHook) ||
-        mergedClauses.length >= MAX_BEATS_PER_TURN)
-    ) {
-      mergedClauses[mergedClauses.length - 1] = `${prev} ${clause}`.trim();
-    } else {
-      mergedClauses.push(clause);
-    }
-  }
-
-  const cleanClauses = mergedClauses
-    .map((c) => c.replace(/\s*—\s*/g, ", ").replace(/\s+/g, " ").trim())
-    .filter((c) => /[a-zA-Z0-9]/.test(c));
-
-  let prevPitch = 0;
-  return cleanClauses.map((clause, idx) => {
-    const isQuestion = clause.endsWith("?") || clause.endsWith('?"');
-    const isExclaim = clause.endsWith("!") || clause.endsWith('!"');
-    const isReactionStart = idx === 0 && REACTION_OPENERS_RE.test(clause) && clause.length <= 58;
-    const isLongNarrative = !isQuestion && !isExclaim && clause.length >= 64;
-
-    let rateDeltaPct = 0;
-    let pitchDeltaHz = 0;
-
-    if (isReactionStart) {
-      rateDeltaPct = 4;
-      pitchDeltaHz = 7;
-    } else if (isQuestion) {
-      rateDeltaPct = 2;
-      pitchDeltaHz = 6;
-    } else if (isExclaim) {
-      rateDeltaPct = 4;
-      pitchDeltaHz = 6;
-    } else if (isLongNarrative) {
-      rateDeltaPct = -3;
-      pitchDeltaHz = -2;
-    } else if (idx > 0 && prevPitch >= 4) {
-      // Natural downward cadence contrast after a high-energy reaction or question
-      rateDeltaPct = -1;
-      pitchDeltaHz = -2;
-    } else if (idx === cleanClauses.length - 1 && cleanClauses.length > 1) {
-      // Warm landing emphasis on closing punchline
-      rateDeltaPct = 2;
-      pitchDeltaHz = 3;
-    }
-
-    prevPitch = pitchDeltaHz;
-    return {
-      text: clause,
-      rateDeltaPct,
-      pitchDeltaHz,
-    };
-  });
 }
 
 function buildVoiceInnerSsml(
@@ -251,7 +114,7 @@ function buildVoiceInnerSsml(
 
 /**
  * Generates valid silent MPEG-2 Layer III 24kHz 96kbps mono frames (288 bytes = 24ms/frame).
- * Used for subtle intra-turn breathing (2 frames = 48ms) and co-host handoffs (5 frames = 120ms).
+ * Used for subtle co-host handoffs (5 frames = 120ms).
  */
 function makeSilentMp3Gap24k96kMono(frameCount = 5): Buffer {
   const frameSize = 288;
@@ -266,7 +129,6 @@ function makeSilentMp3Gap24k96kMono(frameCount = 5): Buffer {
   return gap;
 }
 
-const INTRA_BEAT_GAP_MP3 = makeSilentMp3Gap24k96kMono(2);
 const TURN_BREATH_GAP_MP3 = makeSilentMp3Gap24k96kMono(5);
 
 type EdgeSocket = Awaited<ReturnType<EdgeTTS["_connectWebSocket"]>>;
@@ -509,34 +371,6 @@ interface EdgeTurnSpec {
   rateOffsetPct?: number;
 }
 
-async function synthesizeBeatSequence(
-  beats: ExpressiveBeat[],
-  candidate: { voice: string; lang: string },
-  speed: number,
-  pitch: number,
-  pitchOffsetHz: number,
-  rateOffsetPct: number,
-): Promise<Buffer> {
-  const beatParts: Buffer[] = [];
-  for (let b = 0; b < beats.length; b++) {
-    const beat = beats[b];
-    const inner = buildVoiceInnerSsml(
-      beat.text,
-      speed,
-      pitch,
-      pitchOffsetHz + beat.pitchDeltaHz,
-      rateOffsetPct + beat.rateDeltaPct,
-    );
-    const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${candidate.lang}"><voice name="${candidate.voice}">${inner}</voice></speak>`;
-    const buf = await synthesizeSingleEdgeSsml(ssml, true);
-    if (b > 0) {
-      beatParts.push(INTRA_BEAT_GAP_MP3);
-    }
-    beatParts.push(buf);
-  }
-  return Buffer.concat(beatParts);
-}
-
 async function runEdgeTtsTurns(items: EdgeTurnSpec[]): Promise<Buffer> {
   return enqueueEdgeTts(async () => {
     const mp3Parts: Buffer[] = [];
@@ -552,21 +386,22 @@ async function runEdgeTtsTurns(items: EdgeTurnSpec[]): Promise<Buffer> {
 
       outer: for (const candidate of item.candidates) {
         for (const textVariant of textVariants) {
-          const beats = buildExpressiveBeats(textVariant);
-          const effectiveBeats =
-            beats.length > 0
-              ? beats
-              : [{ text: textVariant, rateDeltaPct: 0, pitchDeltaHz: 0 }];
+          const cleanLine = stripExpressiveSpeechMarkup(textVariant);
+          if (!cleanLine || !/[a-zA-Z0-9]/.test(cleanLine)) {
+            continue;
+          }
+
+          const inner = buildVoiceInnerSsml(
+            textVariant,
+            item.speed,
+            item.pitch,
+            item.pitchOffsetHz,
+            item.rateOffsetPct ?? 0,
+          );
+          const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${candidate.lang}"><voice name="${candidate.voice}">${inner}</voice></speak>`;
 
           try {
-            turnBuf = await synthesizeBeatSequence(
-              effectiveBeats,
-              candidate,
-              item.speed,
-              item.pitch,
-              item.pitchOffsetHz,
-              item.rateOffsetPct ?? 0,
-            );
+            turnBuf = await synthesizeSingleEdgeSsml(ssml, true);
             break outer;
           } catch (err) {
             lastTurnErr = err;

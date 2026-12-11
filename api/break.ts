@@ -9,6 +9,7 @@ import type {
   HostDuo,
   HostFormat,
   Track,
+  TransitionBridgeContext,
 } from "../src/types.ts";
 
 type JsonRequest = IncomingMessage & { body?: unknown };
@@ -69,6 +70,7 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       stationFrequency?: string;
       stationTagline?: string;
       nonce?: string;
+      bridgeContext?: unknown;
     };
 
     const prev = body?.prev ?? null;
@@ -80,9 +82,9 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
     const recentBreaks = Array.isArray(body?.recentBreaks)
       ? body.recentBreaks
           .filter((item): item is string => typeof item === "string")
-          .map((item) => item.trim().slice(0, 260))
+          .map((item) => item.trim().slice(0, 320))
           .filter(Boolean)
-          .slice(-4)
+          .slice(-6)
       : [];
     const deepDive = Boolean(body?.deepDive);
     const hosts = sanitizeHostDuo(body?.hosts);
@@ -107,6 +109,36 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       typeof body?.nonce === "string" && body.nonce.trim()
         ? body.nonce.trim().slice(0, 48)
         : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const rawBridge =
+      body?.bridgeContext && typeof body.bridgeContext === "object"
+        ? (body.bridgeContext as Record<string, unknown>)
+        : null;
+    const bridgeContext: TransitionBridgeContext | null =
+      rawBridge &&
+      typeof rawBridge.fromTitle === "string" &&
+      typeof rawBridge.toTitle === "string"
+        ? {
+            mode: rawBridge.mode === "paired" ? "paired" : "now-playing",
+            fromTrackId:
+              typeof rawBridge.fromTrackId === "string"
+                ? rawBridge.fromTrackId.slice(0, 80)
+                : "",
+            toTrackId:
+              typeof rawBridge.toTrackId === "string"
+                ? rawBridge.toTrackId.slice(0, 80)
+                : "",
+            fromTitle: rawBridge.fromTitle.trim().slice(0, 120),
+            fromArtist:
+              typeof rawBridge.fromArtist === "string"
+                ? rawBridge.fromArtist.trim().slice(0, 120)
+                : "",
+            toTitle: rawBridge.toTitle.trim().slice(0, 120),
+            toArtist:
+              typeof rawBridge.toArtist === "string"
+                ? rawBridge.toArtist.trim().slice(0, 120)
+                : "",
+          }
+        : null;
     const kind: BreakKind =
       body?.kind === "intro" || body?.kind === "outro" || body?.kind === "break"
         ? body.kind
@@ -134,7 +166,10 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
     }
 
     const hostSig = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].speed ?? 1}:${hosts[0].pitch ?? 1}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].speed ?? 1}:${hosts[1].pitch ?? 1}:${hosts[1].persona}|${hostFormat}|${banterLength}|${customVibe ?? ""}|${stationFrequency ?? ""}|${stationTagline ?? ""}`;
-    const cacheKey = `${nonce}|${hostSig}|${kind}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${next?.requestNote ?? ""}:${deepDive ? "deep" : "std"}`;
+    const bridgeSig = bridgeContext
+      ? `${bridgeContext.mode}:${bridgeContext.fromTrackId}->${bridgeContext.toTrackId}`
+      : "";
+    const cacheKey = `${nonce}|${hostSig}|${kind}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${next?.requestNote ?? ""}:${bridgeSig}:${deepDive ? "deep" : "std"}`;
     const cached = breakCache.get(cacheKey);
     if (cached && cached.audio) {
       sendJson(res, 200, cached);
@@ -154,6 +189,7 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       customVibe,
       stationFrequency,
       stationTagline,
+      bridgeContext,
     });
 
     try {
