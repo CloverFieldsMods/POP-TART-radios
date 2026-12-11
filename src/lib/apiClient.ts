@@ -633,7 +633,7 @@ function extractYoutubeCandidatesFromHtml(html: string): Array<{
   channel: string;
   durationSec: number | null;
 }> {
-  const match = html.match(/var ytInitialData = (\{.+?\});<\/script>/);
+  const match = html.match(/var ytInitialData = (\{[\s\S]+?\});<\/script>/);
   if (!match) return [];
   try {
     const data = JSON.parse(match[1]) as {
@@ -753,13 +753,21 @@ function scoreYoutubeCandidateClient(
 async function performYoutubeLookupNative(
   title: string,
   artist: string,
+  options?: { excludeIds?: string[]; fallback?: boolean },
 ): Promise<{ videoId: string | null; candidates: string[] }> {
   const cleanArtist =
     artist.toLowerCase() === "independent artist" ||
     artist.toLowerCase() === "local audio"
       ? ""
       : artist.trim();
-  const queryText = [cleanArtist, title.trim(), "official audio"]
+  const excludeSet = new Set(
+    (options?.excludeIds ?? []).filter((id) => /^[A-Za-z0-9_-]{11}$/.test(id)),
+  );
+  const queryText = [
+    cleanArtist,
+    title.trim(),
+    options?.fallback ? "lyrics" : "official audio",
+  ]
     .filter(Boolean)
     .join(" ");
   if (!queryText) return { videoId: null, candidates: [] };
@@ -778,7 +786,9 @@ async function performYoutubeLookupNative(
     if (res.status < 200 || res.status >= 300 || typeof res.data !== "string") {
       return { videoId: null, candidates: [] };
     }
-    const rawCandidates = extractYoutubeCandidatesFromHtml(res.data);
+    const rawCandidates = extractYoutubeCandidatesFromHtml(res.data).filter(
+      (c) => !excludeSet.has(c.videoId),
+    );
     if (rawCandidates.length === 0) {
       return { videoId: null, candidates: [] };
     }
@@ -837,13 +847,19 @@ async function enrichTracksWithYoutubeClient(
 export async function lookupYoutubeMatchSmart(
   title: string,
   artist: string,
+  options?: { excludeIds?: string[]; fallback?: boolean },
 ): Promise<{ videoId?: string | null; candidates?: string[] } | null> {
   if (hasBackendApi()) {
     try {
       const res = await fetch(apiUrl("/api/youtube-match"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, artist }),
+        body: JSON.stringify({
+          title,
+          artist,
+          ...(options?.excludeIds?.length ? { excludeIds: options.excludeIds } : {}),
+          ...(options?.fallback ? { fallback: true } : {}),
+        }),
       });
       if (res.ok) {
         const data = (await res.json()) as {
@@ -860,15 +876,21 @@ export async function lookupYoutubeMatchSmart(
 
   if (!isNativeApp()) return null;
 
+  const canCache =
+    !options?.fallback && (!options?.excludeIds || options.excludeIds.length === 0);
   const key = `${normalizeText(artist)}::${normalizeText(title)}`;
-  const cached = youtubeClientCache.get(key);
-  if (cached) return cached;
+  if (canCache) {
+    const cached = youtubeClientCache.get(key);
+    if (cached) return cached;
+  }
 
-  const promise = performYoutubeLookupNative(title, artist).then((res) => {
-    if (!res.videoId) youtubeClientCache.delete(key);
+  const promise = performYoutubeLookupNative(title, artist, options).then((res) => {
+    if (!res.videoId && canCache) youtubeClientCache.delete(key);
     return res;
   });
-  youtubeClientCache.set(key, promise);
+  if (canCache) {
+    youtubeClientCache.set(key, promise);
+  }
   return promise;
 }
 

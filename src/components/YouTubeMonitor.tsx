@@ -103,8 +103,37 @@ function loadYouTubeIframeApi(): Promise<YTGlobal> {
   return ytApiPromise;
 }
 
+export interface DesktopWatchEvent {
+  videoId: string;
+  state: "playing" | "paused" | "ended" | "error";
+  currentTime: number;
+  duration: number;
+}
+
+interface DesktopWatchBridge {
+  loadAndPlay: (videoId: string, volume: number) => Promise<boolean>;
+  play: () => Promise<void>;
+  pause: () => Promise<void>;
+  stop: () => Promise<void>;
+  seekTo: (seconds: number) => Promise<void>;
+  setVolume: (volume: number) => Promise<void>;
+  onEvent: (listener: (event: DesktopWatchEvent) => void) => () => void;
+}
+
+function getDesktopWatchBridge(): DesktopWatchBridge | null {
+  if (typeof window === "undefined") return null;
+  const desktop = (
+    window as Window & {
+      popStudioDesktop?: { watchPlayer?: DesktopWatchBridge };
+    }
+  ).popStudioDesktop;
+  return desktop?.watchPlayer ?? null;
+}
+
 export interface YouTubePlayerHandle {
   loadAndPlay: (videoId: string, volume0To1: number) => void;
+  loadDesktopWatch: (videoId: string, volume0To1: number) => boolean;
+  canUseDesktopWatchFallback: () => boolean;
   play: () => void;
   pause: () => void;
   stop: () => void;
@@ -144,6 +173,11 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
     );
     const nudgeTimerRef = useRef<number | null>(null);
     const watchdogTimerRef = useRef<number | null>(null);
+    const modeRef = useRef<"iframe" | "desktop-watch">("iframe");
+    const watchActiveVideoIdRef = useRef<string | null>(null);
+    const watchTimeRef = useRef(0);
+    const watchDurationRef = useRef(0);
+    const watchStateRef = useRef<"playing" | "paused" | null>(null);
 
     const callbacksRef = useRef({
       onPlaying,
@@ -231,7 +265,11 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
             playsinline: 1,
             enablejsapi: 1,
           };
-          if (!isNative && window.location.origin.startsWith("http")) {
+          if (
+            !isNative &&
+            window.location.origin.startsWith("http") &&
+            window.location.hostname !== "127.0.0.1"
+          ) {
             playerVars.origin = window.location.origin;
           }
 
@@ -311,6 +349,7 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
         disposed = true;
         readyRef.current = false;
         clearWatchdog();
+        void getDesktopWatchBridge()?.stop();
         try {
           playerRef.current?.destroy();
         } catch {
@@ -320,11 +359,90 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
       };
     }, []);
 
+    useEffect(() => {
+      const bridge = getDesktopWatchBridge();
+      if (!bridge) return;
+      return bridge.onEvent((evt) => {
+        if (
+          modeRef.current !== "desktop-watch" ||
+          !watchActiveVideoIdRef.current ||
+          evt.videoId !== watchActiveVideoIdRef.current
+        ) {
+          return;
+        }
+        if (Number.isFinite(evt.currentTime) && evt.currentTime >= 0) {
+          watchTimeRef.current = evt.currentTime;
+        }
+        if (Number.isFinite(evt.duration) && evt.duration > 0) {
+          watchDurationRef.current = evt.duration;
+        }
+        if (evt.state === "playing") {
+          if (watchStateRef.current !== "playing") {
+            watchStateRef.current = "playing";
+            callbacksRef.current.onPlaying?.();
+          }
+        } else if (evt.state === "paused") {
+          if (watchStateRef.current !== "paused") {
+            watchStateRef.current = "paused";
+            callbacksRef.current.onPaused?.();
+          }
+        } else if (evt.state === "ended") {
+          modeRef.current = "iframe";
+          watchActiveVideoIdRef.current = null;
+          watchStateRef.current = null;
+          callbacksRef.current.onEnded?.();
+        } else if (evt.state === "error") {
+          modeRef.current = "iframe";
+          watchActiveVideoIdRef.current = null;
+          watchStateRef.current = null;
+          callbacksRef.current.onError?.(150);
+        }
+      });
+    }, []);
+
     useImperativeHandle(
       ref,
       () => ({
+        canUseDesktopWatchFallback: () => Boolean(getDesktopWatchBridge()),
+        loadDesktopWatch: (nextVideoId: string, volume0To1: number) => {
+          const bridge = getDesktopWatchBridge();
+          if (!bridge || !nextVideoId || !/^[A-Za-z0-9_-]{11}$/.test(nextVideoId)) {
+            return false;
+          }
+          pendingVideoRef.current = null;
+          clearWatchdog();
+          try {
+            playerRef.current?.stopVideo();
+          } catch {
+            // Ignore
+          }
+          modeRef.current = "desktop-watch";
+          watchActiveVideoIdRef.current = nextVideoId;
+          watchTimeRef.current = 0;
+          watchDurationRef.current = 0;
+          watchStateRef.current = null;
+          const clampedVol = Math.max(0, Math.min(1, volume0To1));
+          void bridge.loadAndPlay(nextVideoId, clampedVol).then((ok) => {
+            if (
+              !ok &&
+              modeRef.current === "desktop-watch" &&
+              watchActiveVideoIdRef.current === nextVideoId
+            ) {
+              modeRef.current = "iframe";
+              watchActiveVideoIdRef.current = null;
+              callbacksRef.current.onError?.(150);
+            }
+          });
+          return true;
+        },
         loadAndPlay: (nextVideoId: string, volume0To1: number) => {
           if (!nextVideoId || !/^[A-Za-z0-9_-]{11}$/.test(nextVideoId)) return;
+          if (modeRef.current === "desktop-watch") {
+            modeRef.current = "iframe";
+            watchActiveVideoIdRef.current = null;
+            watchStateRef.current = null;
+            void getDesktopWatchBridge()?.stop();
+          }
           if (!readyRef.current || !playerRef.current) {
             pendingVideoRef.current = { videoId: nextVideoId, volume: volume0To1 };
             return;
@@ -342,6 +460,10 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
           }
         },
         play: () => {
+          if (modeRef.current === "desktop-watch") {
+            void getDesktopWatchBridge()?.play();
+            return;
+          }
           try {
             playerRef.current?.unMute();
             playerRef.current?.playVideo();
@@ -351,6 +473,10 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
         },
         pause: () => {
           clearWatchdog();
+          if (modeRef.current === "desktop-watch") {
+            void getDesktopWatchBridge()?.pause();
+            return;
+          }
           try {
             playerRef.current?.pauseVideo();
           } catch {
@@ -360,6 +486,14 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
         stop: () => {
           pendingVideoRef.current = null;
           clearWatchdog();
+          if (modeRef.current === "desktop-watch") {
+            modeRef.current = "iframe";
+            watchActiveVideoIdRef.current = null;
+            watchStateRef.current = null;
+            watchTimeRef.current = 0;
+            watchDurationRef.current = 0;
+            void getDesktopWatchBridge()?.stop();
+          }
           try {
             playerRef.current?.stopVideo();
           } catch {
@@ -367,23 +501,35 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
           }
         },
         seekTo: (seconds: number) => {
+          const target = Math.max(0, seconds);
+          if (modeRef.current === "desktop-watch") {
+            watchTimeRef.current = target;
+            void getDesktopWatchBridge()?.seekTo(target);
+            return;
+          }
           try {
-            playerRef.current?.seekTo(Math.max(0, seconds), true);
+            playerRef.current?.seekTo(target, true);
           } catch {
             // Ignore
           }
         },
         setVolume: (volume0To1: number) => {
+          const clamped = Math.max(0, Math.min(1, volume0To1));
+          if (modeRef.current === "desktop-watch") {
+            void getDesktopWatchBridge()?.setVolume(clamped);
+            return;
+          }
           if (!readyRef.current || !playerRef.current) return;
           try {
-            playerRef.current.setVolume(
-              Math.round(Math.max(0, Math.min(1, volume0To1)) * 100),
-            );
+            playerRef.current.setVolume(Math.round(clamped * 100));
           } catch {
             // Ignore
           }
         },
         getCurrentTime: () => {
+          if (modeRef.current === "desktop-watch") {
+            return watchTimeRef.current;
+          }
           if (!readyRef.current || !playerRef.current) return 0;
           try {
             const t = playerRef.current.getCurrentTime();
@@ -393,6 +539,9 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
           }
         },
         getDuration: () => {
+          if (modeRef.current === "desktop-watch") {
+            return watchDurationRef.current;
+          }
           if (!readyRef.current || !playerRef.current) return 0;
           try {
             const d = playerRef.current.getDuration();
@@ -401,7 +550,7 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
             return 0;
           }
         },
-        isReady: () => readyRef.current,
+        isReady: () => readyRef.current || Boolean(getDesktopWatchBridge()),
       }),
       [],
     );

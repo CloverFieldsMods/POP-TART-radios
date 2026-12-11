@@ -178,9 +178,20 @@ export async function createPopStudioServer(
 
   app.post("/api/youtube-match", async (req: Request, res: Response) => {
     try {
-      const body = req.body as { title?: unknown; artist?: unknown };
+      const body = req.body as {
+        title?: unknown;
+        artist?: unknown;
+        excludeIds?: unknown;
+        fallback?: unknown;
+      };
       const title = typeof body?.title === "string" ? body.title.trim().slice(0, 140) : "";
       const artist = typeof body?.artist === "string" ? body.artist.trim().slice(0, 140) : "";
+      const excludeIds = Array.isArray(body?.excludeIds)
+        ? body.excludeIds
+            .filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{11}$/.test(id))
+            .slice(0, 24)
+        : undefined;
+      const fallback = Boolean(body?.fallback);
 
       if (!title && !artist) {
         res.status(400).json({ error: "Track title or artist is required." });
@@ -192,12 +203,17 @@ export async function createPopStudioServer(
         const proxied = await proxyJsonPost(remoteOrigin, "/api/youtube-match", {
           title,
           artist,
+          excludeIds,
+          fallback,
         });
         res.status(proxied.status).json(proxied.data);
         return;
       }
 
-      const result = await lookupYoutubeMatch(title, artist);
+      const result = await lookupYoutubeMatch(title, artist, {
+        excludeIds,
+        fallback,
+      });
       res.json(result);
     } catch (error) {
       const message =

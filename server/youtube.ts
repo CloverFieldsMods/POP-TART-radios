@@ -292,20 +292,52 @@ function scoreYoutubeCandidate(
 
 async function isEmbeddable(videoId: string): Promise<boolean> {
   try {
-    const res = await fetch(
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(
-        `https://www.youtube.com/watch?v=${videoId}`,
-      )}&format=json`,
-      { signal: AbortSignal.timeout(3500) },
-    );
-    return res.ok;
+    const [oembedRes, embedRes] = await Promise.all([
+      fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(
+          `https://www.youtube.com/watch?v=${videoId}`,
+        )}&format=json`,
+        { signal: AbortSignal.timeout(3500) },
+      ),
+      fetch(`https://www.youtube.com/embed/${videoId}`, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          Referer: "http://localhost:3000/",
+          Cookie: "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg",
+        },
+        signal: AbortSignal.timeout(3500),
+      }).catch(() => null),
+    ]);
+
+    if (!oembedRes.ok) return false;
+    if (!embedRes || !embedRes.ok) return true;
+
+    const embedHtml = await embedRes.text();
+    const m = embedHtml.match(/"embedded_player_response":"((?:[^"\\]|\\.)*)"/);
+    if (!m) return true;
+
+    try {
+      const parsed = JSON.parse(JSON.parse(`"${m[1]}"`) as string) as {
+        previewPlayabilityStatus?: {
+          status?: string;
+          playableInEmbed?: boolean;
+        };
+      };
+      const p = parsed?.previewPlayabilityStatus;
+      if (p?.playableInEmbed === false) return false;
+      if (p?.status && p.status !== "OK") return false;
+    } catch {
+      // Ignore parse hiccup and trust oEmbed
+    }
+    return true;
   } catch {
     return false;
   }
 }
 
 function extractCandidatesFromHtml(html: string): RawVideoCandidate[] {
-  const match = html.match(/var ytInitialData = (\{.+?\});<\/script>/);
+  const match = html.match(/var ytInitialData\s*=\s*(\{[\s\S]+?\})\s*;?\s*<\/script>/);
   if (!match) return [];
 
   try {
@@ -368,29 +400,10 @@ function extractCandidatesFromHtml(html: string): RawVideoCandidate[] {
   }
 }
 
-async function performYoutubeLookup(
-  title: string,
-  artist: string,
-): Promise<YoutubeMatchResult> {
-  const cleanArtist =
-    artist.toLowerCase() === "independent artist" ||
-    artist.toLowerCase() === "local audio"
-      ? ""
-      : artist.trim();
-  const requestsVariant =
-    /\b(?:live|unplugged|concert|cover|acoustic|remix|session)\b/i.test(title);
-  const queryText = [
-    cleanArtist,
-    title.trim(),
-    requestsVariant ? "" : "official audio",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  if (!queryText) {
-    return { videoId: null, candidates: [] };
-  }
-
+async function fetchYoutubeSearchCandidates(
+  queryText: string,
+): Promise<RawVideoCandidate[]> {
+  if (!queryText.trim()) return [];
   try {
     const res = await fetch(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(queryText)}`,
@@ -399,31 +412,109 @@ async function performYoutubeLookup(
           "User-Agent":
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
           "Accept-Language": "en-US,en;q=0.9",
+          Cookie: "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg",
         },
         signal: AbortSignal.timeout(7000),
       },
     );
-
-    if (!res.ok) {
-      return { videoId: null, candidates: [] };
-    }
-
+    if (!res.ok) return [];
     const html = await res.text();
-    const rawCandidates = extractCandidatesFromHtml(html);
-    if (rawCandidates.length === 0) {
-      return { videoId: null, candidates: [] };
-    }
+    return extractCandidatesFromHtml(html);
+  } catch {
+    return [];
+  }
+}
 
-    const ranked = rawCandidates
+export interface YoutubeLookupOptions {
+  excludeIds?: string[];
+  fallback?: boolean;
+}
+
+async function performYoutubeLookup(
+  title: string,
+  artist: string,
+  options?: YoutubeLookupOptions,
+): Promise<YoutubeMatchResult> {
+  const cleanArtist =
+    artist.toLowerCase() === "independent artist" ||
+    artist.toLowerCase() === "local audio"
+      ? ""
+      : artist.trim();
+  const excludeSet = new Set(
+    (options?.excludeIds ?? []).filter((id) => /^[A-Za-z0-9_-]{11}$/.test(id)),
+  );
+  const isFallback = Boolean(options?.fallback);
+  const requestsVariant =
+    /\b(?:live|unplugged|concert|cover|acoustic|remix|session)\b/i.test(title);
+
+  const baseQuery = [cleanArtist, title.trim()].filter(Boolean).join(" ");
+  if (!baseQuery) {
+    return { videoId: null, candidates: [] };
+  }
+
+  try {
+    const primaryQuery = isFallback
+      ? `${baseQuery} lyrics`
+      : [baseQuery, requestsVariant ? "" : "official audio"]
+          .filter(Boolean)
+          .join(" ");
+    const secondaryQuery = isFallback
+      ? `${baseQuery} full audio`
+      : `${baseQuery} lyrics`;
+
+    const [primaryRaw, secondaryRaw] = await Promise.all([
+      fetchYoutubeSearchCandidates(primaryQuery),
+      fetchYoutubeSearchCandidates(secondaryQuery),
+    ]);
+
+    const scoreCandidate = (cand: RawVideoCandidate, preferAlternate: boolean) => {
+      let score = scoreYoutubeCandidate(cand, title, artist);
+      if (preferAlternate) {
+        const ch = cand.channel.toLowerCase();
+        if (ch.endsWith(" - topic") || ch.includes("vevo")) {
+          score -= 12;
+        }
+        if (/lyric/i.test(cand.title)) {
+          score += 5;
+        }
+      }
+      return score;
+    };
+
+    const primaryRanked = primaryRaw
+      .filter((c) => !excludeSet.has(c.videoId))
       .map((cand) => ({
         cand,
-        score: scoreYoutubeCandidate(cand, title, artist),
+        score: scoreCandidate(cand, isFallback),
       }))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 8);
+      .sort((a, b) => b.score - a.score);
+
+    const secondarySeen = new Set(primaryRanked.map((r) => r.cand.videoId));
+    const secondaryRanked = secondaryRaw
+      .filter((c) => !excludeSet.has(c.videoId) && !secondarySeen.has(c.videoId))
+      .map((cand) => ({
+        cand,
+        score: scoreCandidate(cand, true),
+      }))
+      .sort((a, b) => b.score - a.score);
+
+    // Put top official/primary candidates first, then append diverse lyric/audio backups
+    const combinedPool = isFallback
+      ? [...primaryRanked, ...secondaryRanked]
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 10)
+      : [
+          ...primaryRanked.slice(0, 5),
+          ...secondaryRanked.slice(0, 4),
+          ...primaryRanked.slice(5, 8),
+        ].slice(0, 10);
+
+    if (combinedPool.length === 0) {
+      return { videoId: null, candidates: [] };
+    }
 
     const embedChecks = await Promise.all(
-      ranked.map(async ({ cand }) => ({
+      combinedPool.map(async ({ cand }) => ({
         videoId: cand.videoId,
         ok: await isEmbeddable(cand.videoId),
       })),
@@ -436,7 +527,7 @@ async function performYoutubeLookup(
     const candidates =
       embeddable.length > 0
         ? embeddable
-        : ranked.slice(0, 3).map((r) => r.cand.videoId);
+        : combinedPool.slice(0, 4).map((r) => r.cand.videoId);
 
     return {
       videoId: candidates[0] ?? null,
@@ -450,23 +541,30 @@ async function performYoutubeLookup(
 export function lookupYoutubeMatch(
   title: string,
   artist: string,
+  options?: YoutubeLookupOptions,
 ): Promise<YoutubeMatchResult> {
+  const canCache =
+    !options?.fallback && (!options?.excludeIds || options.excludeIds.length === 0);
   const key = `${normalizeText(artist)}::${normalizeText(title)}`;
-  const cached = youtubeSearchCache.get(key);
-  if (cached) return cached;
+  if (canCache) {
+    const cached = youtubeSearchCache.get(key);
+    if (cached) return cached;
+  }
 
-  const promise = performYoutubeLookup(title, artist).then((result) => {
-    if (!result.videoId) {
+  const promise = performYoutubeLookup(title, artist, options).then((result) => {
+    if (!result.videoId && canCache) {
       youtubeSearchCache.delete(key);
     }
     return result;
   });
 
-  if (youtubeSearchCache.size >= MAX_CACHE_ENTRIES) {
-    const oldest = youtubeSearchCache.keys().next().value;
-    if (oldest) youtubeSearchCache.delete(oldest);
+  if (canCache) {
+    if (youtubeSearchCache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = youtubeSearchCache.keys().next().value;
+      if (oldest) youtubeSearchCache.delete(oldest);
+    }
+    youtubeSearchCache.set(key, promise);
   }
-  youtubeSearchCache.set(key, promise);
   return promise;
 }
 

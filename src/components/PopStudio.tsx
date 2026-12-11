@@ -546,6 +546,8 @@ export default function PopStudio() {
   const activeYoutubeCandidateIdxRef = useRef<number>(0);
   const ytLiveVolumeRef = useRef<number>(1);
   const ytLastUiSyncRef = useRef<number>(0);
+  const youtubeFallbackSearchedRef = useRef<Set<string>>(new Set());
+  const youtubeDesktopWatchTriedRef = useRef<Set<string>>(new Set());
   const youtubeLookupInFlightRef = useRef<Map<string, Promise<string | null>>>(
     new Map(),
   );
@@ -1531,6 +1533,8 @@ export default function PopStudio() {
           sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled;
         if (useNeedleSfx) vinylSfx.playNeedleDrop();
 
+        youtubeFallbackSearchedRef.current.delete(track.id);
+        youtubeDesktopWatchTriedRef.current.delete(track.id);
         ytMonitorRef.current.loadAndPlay(resolvedYoutubeId, initVol);
         setIsPlaying(true);
         isPlayingRef.current = true;
@@ -2473,14 +2477,16 @@ export default function PopStudio() {
     void advanceAfterTrack(prevTrack, true);
   }, [advanceAfterTrack, cancelSkipFade]);
 
-  const handleYoutubeError = useCallback(() => {
+  const handleYoutubeError = useCallback(async () => {
     if (
       phaseRef.current !== "playing-track" ||
       activeTrackEngineRef.current !== "youtube"
     ) {
       return;
     }
-    const track = tracksRef.current[indexRef.current];
+    const sessionAtError = sessionIdRef.current;
+    const indexAtError = indexRef.current;
+    const track = tracksRef.current[indexAtError];
     const candidates = track?.youtubeCandidates ?? [];
     const currentCandidate = candidates[activeYoutubeCandidateIdxRef.current];
     let nextCandIdx = activeYoutubeCandidateIdxRef.current + 1;
@@ -2504,11 +2510,83 @@ export default function PopStudio() {
       return;
     }
 
-    if (track?.preview) {
+    if (
+      track &&
+      !track.isLocalFile &&
+      !youtubeFallbackSearchedRef.current.has(track.id)
+    ) {
+      youtubeFallbackSearchedRef.current.add(track.id);
+      const fallbackData = await lookupYoutubeMatchSmart(
+        track.title,
+        track.artist,
+        { excludeIds: candidates, fallback: true },
+      ).catch(() => null);
+
+      if (
+        sessionIdRef.current !== sessionAtError ||
+        indexRef.current !== indexAtError ||
+        phaseRef.current !== "playing-track" ||
+        activeTrackEngineRef.current !== "youtube"
+      ) {
+        return;
+      }
+
+      const existingSet = new Set(candidates);
+      const freshCandidates = (fallbackData?.candidates ?? []).filter(
+        (id) => !existingSet.has(id),
+      );
+      if (freshCandidates.length > 0 && ytMonitorRef.current) {
+        const mergedCandidates = [...candidates, ...freshCandidates];
+        setTracks((prev) => {
+          const updated = prev.map((t) =>
+            t.id === track.id ? { ...t, youtubeCandidates: mergedCandidates } : t,
+          );
+          tracksRef.current = updated;
+          return updated;
+        });
+        originalTracksRef.current = originalTracksRef.current.map((t) =>
+          t.id === track.id ? { ...t, youtubeCandidates: mergedCandidates } : t,
+        );
+        const firstFresh = freshCandidates[0];
+        activeYoutubeCandidateIdxRef.current = candidates.length;
+        setActiveYoutubeId(firstFresh);
+        const initVol = fadeEnabledRef.current
+          ? 0
+          : studioSettingsRef.current.musicVolume;
+        ytLiveVolumeRef.current = initVol;
+        setYtLiveVolume(initVol);
+        ytMonitorRef.current.loadAndPlay(firstFresh, initVol);
+        return;
+      }
+    }
+
+    const latestTrack = tracksRef.current[indexAtError] ?? track;
+    const latestCandidates = latestTrack?.youtubeCandidates ?? candidates;
+    const watchVideoId = latestTrack?.youtubeId ?? latestCandidates[0] ?? null;
+
+    if (
+      latestTrack &&
+      watchVideoId &&
+      ytMonitorRef.current?.canUseDesktopWatchFallback?.() &&
+      !youtubeDesktopWatchTriedRef.current.has(latestTrack.id)
+    ) {
+      youtubeDesktopWatchTriedRef.current.add(latestTrack.id);
+      const initVol = fadeEnabledRef.current
+        ? 0
+        : studioSettingsRef.current.musicVolume;
+      ytLiveVolumeRef.current = initVol;
+      setYtLiveVolume(initVol);
+      if (ytMonitorRef.current.loadDesktopWatch(watchVideoId, initVol)) {
+        setNotice("Embed restricted — playing full song via Desktop Player.");
+        return;
+      }
+    }
+
+    if (latestTrack?.preview) {
       setNotice(
         "YouTube embed restricted for this song — playing 30-second preview.",
       );
-      void playAudioPreviewOnElement(indexRef.current, track);
+      void playAudioPreviewOnElement(indexAtError, latestTrack);
       return;
     }
 
