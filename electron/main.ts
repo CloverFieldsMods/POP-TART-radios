@@ -12,18 +12,26 @@ import path from "node:path";
 import { createPopStudioServer, type PopStudioServerHandle } from "../server/app.ts";
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+app.commandLine.appendSwitch("disable-background-timer-throttling");
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
+app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 app.commandLine.appendSwitch("host-resolver-rules", "MAP localhost 127.0.0.1");
 
 let mainWindow: BrowserWindow | null = null;
+let miniWindow: BrowserWindow | null = null;
 let watchWindow: BrowserWindow | null = null;
+let latestMiniState: unknown = null;
 let watchPollTimer: NodeJS.Timeout | null = null;
 let watchPollInFlight = false;
 let watchLoadToken = 0;
 let watchActiveVideoId: string | null = null;
 let watchTargetVolume = 1;
+let watchAppliedVolume = -1;
 let watchHasStarted = false;
 let watchLastState: "playing" | "paused" | "ended" | "error" | null = null;
 let watchLoadStartedAt = 0;
+let watchLastPlayNudgeAt = 0;
+let watchQualityTrimmed = false;
 let serverHandle: PopStudioServerHandle | null = null;
 let serverUrl = "";
 
@@ -140,6 +148,13 @@ function buildDesktopMenu(userDataDir: string): Menu {
   return Menu.buildFromTemplate(template);
 }
 
+function getCleanChromeUa(): string {
+  return app.userAgentFallback
+    .replace(/\s+Electron\/[^\s]+/gi, "")
+    .replace(/\s+pop-studio\/[^\s]+/gi, "")
+    .trim();
+}
+
 async function createDesktopWindow(userDataDir: string): Promise<void> {
   const distDir = app.isPackaged
     ? path.join(app.getAppPath(), "dist")
@@ -157,10 +172,7 @@ async function createDesktopWindow(userDataDir: string): Promise<void> {
 
   Menu.setApplicationMenu(buildDesktopMenu(userDataDir));
 
-  const cleanChromeUserAgent = app.userAgentFallback
-    .replace(/\s+Electron\/[^\s]+/gi, "")
-    .replace(/\s+pop-studio\/[^\s]+/gi, "")
-    .trim();
+  const cleanChromeUserAgent = getCleanChromeUa();
 
   const win = new BrowserWindow({
     width: 1360,
@@ -173,6 +185,7 @@ async function createDesktopWindow(userDataDir: string): Promise<void> {
     icon: getAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
+      backgroundThrottling: false,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -230,8 +243,18 @@ async function createDesktopWindow(userDataDir: string): Promise<void> {
     }
   });
 
+  win.webContents.on("render-process-gone", () => {
+    if (!win.isDestroyed()) {
+      void win.loadURL(serverUrl).catch(() => {});
+    }
+  });
+
   win.on("closed", () => {
-    stopWatchPlayer(true);
+    stopWatchPlayer(true, false);
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.destroy();
+      miniWindow = null;
+    }
     mainWindow = null;
   });
 
@@ -239,11 +262,86 @@ async function createDesktopWindow(userDataDir: string): Promise<void> {
   await win.loadURL(serverUrl);
 }
 
-function getCleanChromeUa(): string {
-  return app.userAgentFallback
-    .replace(/\s+Electron\/[^\s]+/gi, "")
-    .replace(/\s+pop-studio\/[^\s]+/gi, "")
-    .trim();
+function closeMiniWindow(focusMain = false): void {
+  if (focusMain && mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) {
+      mainWindow.restore();
+    }
+    mainWindow.focus();
+  }
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.close();
+  }
+}
+
+async function createOrFocusMiniWindow(): Promise<boolean> {
+  if (!serverUrl) return false;
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    if (miniWindow.isMinimized()) {
+      miniWindow.restore();
+    }
+    miniWindow.show();
+    miniWindow.focus();
+    if (latestMiniState) {
+      miniWindow.webContents.send("pop-studio:mini-state", latestMiniState);
+    }
+    return true;
+  }
+
+  const win = new BrowserWindow({
+    width: 420,
+    height: 184,
+    minWidth: 340,
+    minHeight: 164,
+    maxWidth: 640,
+    maxHeight: 280,
+    frame: false,
+    resizable: true,
+    alwaysOnTop: true,
+    maximizable: false,
+    fullscreenable: false,
+    backgroundColor: "#14161e",
+    title: "POP Studio · Mini Deck",
+    icon: getAppIconPath(),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      backgroundThrottling: false,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  try {
+    win.setAlwaysOnTop(true, "floating");
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } catch {
+    // Ignore platform-specific workspace flags
+  }
+
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event, targetUrl) => {
+    if (!targetUrl.startsWith(serverUrl)) {
+      event.preventDefault();
+    }
+  });
+
+  win.webContents.once("did-finish-load", () => {
+    if (!win.isDestroyed() && latestMiniState) {
+      win.webContents.send("pop-studio:mini-state", latestMiniState);
+    }
+  });
+
+  win.on("closed", () => {
+    miniWindow = null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("pop-studio:mini-closed");
+    }
+  });
+
+  miniWindow = win;
+  await win.loadURL(`${serverUrl}/?mini=1`);
+  return true;
 }
 
 function emitWatchEvent(payload: {
@@ -257,12 +355,15 @@ function emitWatchEvent(payload: {
   }
 }
 
-function stopWatchPlayer(destroyWindow = false): void {
+function stopWatchPlayer(destroyWindow = false, clearPage = true): void {
   watchLoadToken += 1;
   watchActiveVideoId = null;
   watchHasStarted = false;
   watchLastState = null;
   watchPollInFlight = false;
+  watchAppliedVolume = -1;
+  watchLastPlayNudgeAt = 0;
+  watchQualityTrimmed = false;
   if (watchPollTimer) {
     clearInterval(watchPollTimer);
     watchPollTimer = null;
@@ -275,10 +376,15 @@ function stopWatchPlayer(destroyWindow = false): void {
       void watchWindow.webContents
         .executeJavaScript(
           `(() => { const v = document.querySelector('video'); if (v) { v.pause(); v.muted = true; } })();`,
-          true,
+          false,
         )
         .catch(() => {});
-      void watchWindow.loadURL("about:blank").catch(() => {});
+      if (clearPage) {
+        const stopToken = watchLoadToken;
+        void watchWindow.loadURL("about:blank").catch(() => {
+          if (stopToken !== watchLoadToken) return;
+        });
+      }
     }
   }
 }
@@ -289,12 +395,15 @@ async function ensureWatchWindow(): Promise<BrowserWindow> {
   }
   const cleanUa = getCleanChromeUa();
   const win = new BrowserWindow({
-    width: 640,
-    height: 360,
+    width: 480,
+    height: 270,
     show: false,
     skipTaskbar: true,
     autoHideMenuBar: true,
+    paintWhenInitiallyHidden: true,
     webPreferences: {
+      preload: path.join(__dirname, "watch-preload.cjs"),
+      backgroundThrottling: false,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -312,6 +421,36 @@ async function ensureWatchWindow(): Promise<BrowserWindow> {
       !targetUrl.startsWith("https://m.youtube.com/")
     ) {
       event.preventDefault();
+    }
+  });
+  win.webContents.on(
+    "did-fail-load",
+    (_event, errorCode, _errorDesc, _validatedUrl, isMainFrame) => {
+      // Ignore ERR_ABORTED (-3) caused by switching tracks mid-navigation
+      if (!isMainFrame || errorCode === -3) return;
+      const failedVideoId = watchActiveVideoId;
+      if (failedVideoId) {
+        emitWatchEvent({
+          videoId: failedVideoId,
+          state: "error",
+          currentTime: 0,
+          duration: 0,
+        });
+        stopWatchPlayer(false, true);
+      }
+    },
+  );
+  win.webContents.on("render-process-gone", () => {
+    const crashedVideoId = watchActiveVideoId;
+    watchWindow = null;
+    if (crashedVideoId) {
+      emitWatchEvent({
+        videoId: crashedVideoId,
+        state: "error",
+        currentTime: 0,
+        duration: 0,
+      });
+      stopWatchPlayer(false, false);
     }
   });
   win.on("closed", () => {
@@ -349,6 +488,117 @@ const WATCH_CONTROL_SCRIPT = `(() => {
   const autonav = document.querySelector('.ytp-autonav-toggle-button[aria-checked="true"]');
   if (autonav && typeof autonav.click === "function") autonav.click();
 
+  if (!window.__popSetWatchVolume) {
+    window.__popSetWatchVolume = (vol) => {
+      const clamped = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 1));
+      window.__popTargetWatchVol = clamped;
+      const v = document.querySelector('video');
+      const bus = window.__popAudioBus;
+      if (bus && bus.ctx && bus.ctx.state !== "closed") {
+        if (bus.ctx.state === "suspended") {
+          void bus.ctx.resume().catch(() => {});
+        }
+        try {
+          bus.outputGain.gain.setTargetAtTime(clamped, bus.ctx.currentTime, 0.025);
+          if (v) {
+            v.muted = false;
+            if (Math.abs(v.volume - 1) > 0.01) v.volume = 1;
+          }
+          return;
+        } catch {}
+      }
+      if (v) {
+        v.muted = false;
+        v.volume = clamped;
+      }
+    };
+  }
+
+  if (!window.__popEnsureBroadcastLeveler) {
+    window.__popEnsureBroadcastLeveler = (v, initialVol) => {
+      if (!v) return;
+      if (typeof initialVol === "number" && Number.isFinite(initialVol)) {
+        window.__popTargetWatchVol = Math.max(0, Math.min(1, initialVol));
+      }
+      const targetVol = typeof window.__popTargetWatchVol === "number" ? window.__popTargetWatchVol : 1;
+      try {
+        if (!v.__popAttachedBus) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaElementSource(v);
+          const agcGain = ctx.createGain();
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.setValueAtTime(-17, ctx.currentTime);
+          comp.knee.setValueAtTime(12, ctx.currentTime);
+          comp.ratio.setValueAtTime(2.6, ctx.currentTime);
+          comp.attack.setValueAtTime(0.008, ctx.currentTime);
+          comp.release.setValueAtTime(0.16, ctx.currentTime);
+
+          const limiter = ctx.createDynamicsCompressor();
+          limiter.threshold.setValueAtTime(-1.2, ctx.currentTime);
+          limiter.knee.setValueAtTime(2, ctx.currentTime);
+          limiter.ratio.setValueAtTime(14, ctx.currentTime);
+          limiter.attack.setValueAtTime(0.002, ctx.currentTime);
+          limiter.release.setValueAtTime(0.06, ctx.currentTime);
+
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+
+          const outputGain = ctx.createGain();
+          outputGain.gain.setValueAtTime(targetVol, ctx.currentTime);
+
+          source.connect(agcGain);
+          agcGain.connect(comp);
+          comp.connect(limiter);
+          limiter.connect(analyser);
+          analyser.connect(outputGain);
+          outputGain.connect(ctx.destination);
+
+          let currentGain = 0.85;
+          try {
+            const mp = document.getElementById('movie_player');
+            const resp = (mp && typeof mp.getPlayerResponse === 'function' ? mp.getPlayerResponse() : null) || window.ytInitialPlayerResponse;
+            const ldb = resp && resp.playerConfig && resp.playerConfig.audioConfig && resp.playerConfig.audioConfig.loudnessDb;
+            if (typeof ldb === 'number' && Number.isFinite(ldb)) {
+              currentGain = Math.max(0.32, Math.min(2.6, Math.pow(10, -ldb / 20) * 0.88));
+            }
+          } catch {}
+          agcGain.gain.setValueAtTime(currentGain, ctx.currentTime);
+
+          const td = new Float32Array(analyser.fftSize);
+          const TARGET_RMS = 0.162;
+          setInterval(() => {
+            if (!v || v.paused || v.ended || ctx.state !== 'running') return;
+            analyser.getFloatTimeDomainData(td);
+            let sum = 0;
+            for (let i = 0; i < td.length; i++) sum += td[i] * td[i];
+            const rms = Math.sqrt(sum / td.length);
+            if (rms < 0.015) return;
+            const desired = Math.max(0.3, Math.min(3.0, currentGain * (TARGET_RMS / rms)));
+            currentGain = currentGain * 0.9 + desired * 0.1;
+            agcGain.gain.setTargetAtTime(currentGain, ctx.currentTime, 0.08);
+          }, 120);
+
+          v.__popAttachedBus = { ctx, agcGain, outputGain };
+          window.__popAudioBus = v.__popAttachedBus;
+        }
+        const bus = window.__popAudioBus;
+        if (bus && bus.ctx && bus.ctx.state === "suspended") {
+          void bus.ctx.resume().catch(() => {});
+        }
+        v.muted = false;
+        if (Math.abs(v.volume - 1) > 0.01) v.volume = 1;
+        if (bus && bus.outputGain) {
+          bus.outputGain.gain.setTargetAtTime(targetVol, bus.ctx.currentTime, 0.025);
+        }
+      } catch {
+        v.muted = false;
+        v.volume = targetVol;
+      }
+    };
+  }
+
   const player = document.querySelector('.html5-video-player');
   const isAd = Boolean(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
   const video = document.querySelector('video');
@@ -364,7 +614,7 @@ const WATCH_CONTROL_SCRIPT = `(() => {
   }
 
   const errEl = document.querySelector('.ytp-error .ytp-error-content-wrap-reason, ytd-background-promo-renderer #promo-title');
-  if (errEl && /unavailable|removed|private|sign in/i.test(errEl.textContent || "")) {
+  if (errEl && /unavailable|removed|private|sign in|not a bot/i.test(errEl.textContent || "")) {
     return { status: "error" };
   }
   if (!video) return { status: "loading" };
@@ -385,18 +635,22 @@ const WATCH_CONTROL_SCRIPT = `(() => {
 
 async function startWatchPlayer(videoId: string, volume: number): Promise<boolean> {
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return false;
-  stopWatchPlayer(false);
+  // Do not navigate to about:blank right before loading the new video URL
+  stopWatchPlayer(false, false);
   const myToken = watchLoadToken;
   watchActiveVideoId = videoId;
   watchTargetVolume = Math.max(0, Math.min(1, volume));
+  watchAppliedVolume = -1;
   watchHasStarted = false;
   watchLastState = null;
   watchLoadStartedAt = Date.now();
+  watchLastPlayNudgeAt = 0;
+  watchQualityTrimmed = false;
 
   try {
     const win = await ensureWatchWindow();
     if (myToken !== watchLoadToken || win.isDestroyed()) return false;
-    void win.loadURL(`https://www.youtube.com/watch?v=${videoId}&autoplay=1`);
+    void win.loadURL(`https://www.youtube.com/watch?v=${videoId}&autoplay=1`).catch(() => {});
 
     watchPollTimer = setInterval(() => {
       if (
@@ -411,13 +665,13 @@ async function startWatchPlayer(videoId: string, volume: number): Promise<boolea
 
       if (!watchHasStarted && Date.now() - watchLoadStartedAt > 18000) {
         emitWatchEvent({ videoId, state: "error", currentTime: 0, duration: 0 });
-        stopWatchPlayer(false);
+        stopWatchPlayer(false, true);
         return;
       }
 
       watchPollInFlight = true;
       void watchWindow.webContents
-        .executeJavaScript(WATCH_CONTROL_SCRIPT, true)
+        .executeJavaScript(WATCH_CONTROL_SCRIPT, false)
         .then(
           async (res: {
             status?: string;
@@ -431,7 +685,7 @@ async function startWatchPlayer(videoId: string, volume: number): Promise<boolea
             const status = res?.status;
             if (status === "error") {
               emitWatchEvent({ videoId, state: "error", currentTime: 0, duration: 0 });
-              stopWatchPlayer(false);
+              stopWatchPlayer(false, true);
               return;
             }
             if (status === "ended") {
@@ -443,28 +697,59 @@ async function startWatchPlayer(videoId: string, volume: number): Promise<boolea
                 currentTime: cur,
                 duration: dur,
               });
-              stopWatchPlayer(false);
+              stopWatchPlayer(false, true);
               return;
             }
             if (status === "paused" || status === "playing") {
               const cur = Number(res?.currentTime ?? 0);
               const dur = Number(res?.duration ?? 0);
               if (!watchHasStarted && status === "paused") {
-                await watchWindow.webContents
-                  .executeJavaScript(
-                    `(() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = ${watchTargetVolume}; void v.play().catch(() => {}); } })();`,
-                    true,
-                  )
-                  .catch(() => {});
+                const now = Date.now();
+                if (now - watchLastPlayNudgeAt >= 1100) {
+                  watchLastPlayNudgeAt = now;
+                  await watchWindow.webContents
+                    .executeJavaScript(
+                      `(() => { const v = document.querySelector('video'); if (v) { if (window.__popEnsureBroadcastLeveler) window.__popEnsureBroadcastLeveler(v, ${watchTargetVolume}); else { v.muted = false; v.volume = ${watchTargetVolume}; } void v.play().catch(() => {}); } })();`,
+                      true,
+                    )
+                    .catch(() => {});
+                }
                 return;
               }
               if (status === "playing") {
                 if (!watchHasStarted) {
                   watchHasStarted = true;
+                  watchAppliedVolume = watchTargetVolume;
                   await watchWindow.webContents
                     .executeJavaScript(
-                      `(() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = ${watchTargetVolume}; } })();`,
-                      true,
+                      `(() => {
+                        const v = document.querySelector('video');
+                        if (v) {
+                          if (window.__popEnsureBroadcastLeveler) window.__popEnsureBroadcastLeveler(v, ${watchTargetVolume});
+                          else { v.muted = false; v.volume = ${watchTargetVolume}; }
+                        }
+                        const mp = document.getElementById('movie_player');
+                        if (mp && typeof mp.setPlaybackQualityRange === 'function') {
+                          try { mp.setPlaybackQualityRange('tiny', 'small'); } catch {}
+                        }
+                      })();`,
+                      false,
+                    )
+                    .catch(() => {});
+                  watchQualityTrimmed = true;
+                } else if (
+                  !watchQualityTrimmed ||
+                  Math.abs(watchTargetVolume - watchAppliedVolume) >= 0.008
+                ) {
+                  watchAppliedVolume = watchTargetVolume;
+                  watchQualityTrimmed = true;
+                  await watchWindow.webContents
+                    .executeJavaScript(
+                      `(() => {
+                        if (window.__popSetWatchVolume) { window.__popSetWatchVolume(${watchTargetVolume}); }
+                        else { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = ${watchTargetVolume}; } }
+                      })();`,
+                      false,
                     )
                     .catch(() => {});
                 }
@@ -493,7 +778,7 @@ async function startWatchPlayer(videoId: string, volume: number): Promise<boolea
         .finally(() => {
           watchPollInFlight = false;
         });
-    }, 250);
+    }, 450);
 
     return true;
   } catch {
@@ -521,6 +806,16 @@ if (!gotSingleInstanceLock) {
     });
 
     ipcMain.handle(
+      "pop-studio:set-fullscreen",
+      async (_event, payload?: { enabled?: boolean }) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return false;
+        const target = Boolean(payload?.enabled);
+        mainWindow.setFullScreen(target);
+        return mainWindow.isFullScreen();
+      },
+    );
+
+    ipcMain.handle(
       "pop-studio:watch-load",
       async (_event, payload: { videoId?: string; volume?: number }) => {
         const videoId = typeof payload?.videoId === "string" ? payload.videoId : "";
@@ -536,7 +831,7 @@ if (!gotSingleInstanceLock) {
       if (!watchWindow || watchWindow.isDestroyed()) return;
       await watchWindow.webContents
         .executeJavaScript(
-          `(() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = ${watchTargetVolume}; void v.play().catch(() => {}); } })();`,
+          `(() => { const v = document.querySelector('video'); if (v) { if (window.__popEnsureBroadcastLeveler) window.__popEnsureBroadcastLeveler(v, ${watchTargetVolume}); else { v.muted = false; v.volume = ${watchTargetVolume}; } void v.play().catch(() => {}); } })();`,
           true,
         )
         .catch(() => {});
@@ -547,13 +842,13 @@ if (!gotSingleInstanceLock) {
       await watchWindow.webContents
         .executeJavaScript(
           `(() => { const v = document.querySelector('video'); if (v) v.pause(); })();`,
-          true,
+          false,
         )
         .catch(() => {});
     });
 
     ipcMain.handle("pop-studio:watch-stop", async () => {
-      stopWatchPlayer(false);
+      stopWatchPlayer(false, true);
     });
 
     ipcMain.handle(
@@ -567,7 +862,7 @@ if (!gotSingleInstanceLock) {
         await watchWindow.webContents
           .executeJavaScript(
             `(() => { const v = document.querySelector('video'); if (v) v.currentTime = ${seconds}; })();`,
-            true,
+            false,
           )
           .catch(() => {});
       },
@@ -582,14 +877,54 @@ if (!gotSingleInstanceLock) {
             : 1;
         watchTargetVolume = vol;
         if (!watchWindow || watchWindow.isDestroyed()) return;
+        if (Math.abs(vol - watchAppliedVolume) < 0.008 && vol !== 0) {
+          return;
+        }
+        watchAppliedVolume = vol;
         await watchWindow.webContents
           .executeJavaScript(
-            `(() => { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = ${vol}; } })();`,
-            true,
+            `(() => {
+              if (window.__popSetWatchVolume) { window.__popSetWatchVolume(${vol}); }
+              else { const v = document.querySelector('video'); if (v) { v.muted = false; v.volume = ${vol}; } }
+            })();`,
+            false,
           )
           .catch(() => {});
       },
     );
+
+    ipcMain.handle("pop-studio:mini-open", async () => {
+      return createOrFocusMiniWindow();
+    });
+
+    ipcMain.handle(
+      "pop-studio:mini-close",
+      async (_event, payload?: { focusMain?: boolean }) => {
+        closeMiniWindow(Boolean(payload?.focusMain));
+      },
+    );
+
+    ipcMain.on("pop-studio:mini-state", (_event, state: unknown) => {
+      latestMiniState = state;
+      if (miniWindow && !miniWindow.isDestroyed()) {
+        miniWindow.webContents.send("pop-studio:mini-state", state);
+      }
+    });
+
+    ipcMain.on("pop-studio:mini-action", (_event, action: unknown) => {
+      if (typeof action !== "string") return;
+      if (action === "close") {
+        closeMiniWindow(false);
+        return;
+      }
+      if (action === "dock") {
+        closeMiniWindow(true);
+        return;
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("pop-studio:mini-action", action);
+      }
+    });
 
     await createDesktopWindow(userDataDir);
 
@@ -601,13 +936,22 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on("window-all-closed", () => {
+    stopWatchPlayer(true, false);
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.destroy();
+      miniWindow = null;
+    }
     if (process.platform !== "darwin") {
       app.quit();
     }
   });
 
   app.on("before-quit", () => {
-    stopWatchPlayer(true);
+    stopWatchPlayer(true, false);
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.destroy();
+      miniWindow = null;
+    }
     if (serverHandle) {
       const handle = serverHandle;
       serverHandle = null;

@@ -6,6 +6,7 @@ import {
   scheduleTonearmLift,
 } from "./sfx";
 import { resolveExportFetchUrl } from "./apiClient";
+import { computeBufferLoudnessGain } from "./audioLeveling";
 import type { RecordedMixSegment } from "../types";
 
 const EXPORT_SAMPLE_RATE = 44_100;
@@ -321,6 +322,11 @@ export async function exportSessionMixWav({
       truncated = true;
     }
 
+    const { gain: clipNormGain } = computeBufferLoudnessGain(
+      buffer,
+      seg.kind === "break" ? "voice" : "music",
+    );
+
     if (seg.kind === "break") {
       timeline.push({
         type: "buffer",
@@ -330,7 +336,7 @@ export async function exportSessionMixWav({
         buffer,
         fadeIn: false,
         fadeOut: false,
-        gainLevel: clampedVoiceVol,
+        gainLevel: clampedVoiceVol * clipNormGain,
         needleDrop: false,
         tonearmLift: false,
       });
@@ -344,7 +350,7 @@ export async function exportSessionMixWav({
         buffer,
         fadeIn: includeFades && Boolean(seg.fadeIn) && playDur > 2.4,
         fadeOut: includeFades && Boolean(seg.fadeOut) && playDur > 2.4,
-        gainLevel: clampedMusicVol,
+        gainLevel: clampedMusicVol * clipNormGain,
         needleDrop: includeSfx && Boolean(seg.includeNeedleDrop),
         tonearmLift: includeSfx && Boolean(seg.includeTonearmLift),
       });
@@ -367,13 +373,13 @@ export async function exportSessionMixWav({
     EXPORT_SAMPLE_RATE,
   );
 
-  // Soft studio master limiter so layered SFX + music peaks never clip 16-bit PCM
+  // Soft studio master limiter so leveled tracks + layered SFX peaks never clip 16-bit PCM
   const masterBus = offlineCtx.createDynamicsCompressor();
-  masterBus.threshold.setValueAtTime(-1.5, 0);
-  masterBus.knee.setValueAtTime(6, 0);
-  masterBus.ratio.setValueAtTime(4, 0);
-  masterBus.attack.setValueAtTime(0.003, 0);
-  masterBus.release.setValueAtTime(0.12, 0);
+  masterBus.threshold.setValueAtTime(-1.2, 0);
+  masterBus.knee.setValueAtTime(3, 0);
+  masterBus.ratio.setValueAtTime(10, 0);
+  masterBus.attack.setValueAtTime(0.002, 0);
+  masterBus.release.setValueAtTime(0.08, 0);
   masterBus.connect(offlineCtx.destination);
 
   for (const step of timeline) {

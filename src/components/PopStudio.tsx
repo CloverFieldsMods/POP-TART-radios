@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, Reorder, motion, useReducedMotion } from "motion/react";
 import {
   ArrowDown,
@@ -21,6 +22,7 @@ import {
   Infinity as InfinityIcon,
   Layers,
   ListMusic,
+  Maximize2,
   Moon,
   Pause,
   Play,
@@ -55,12 +57,6 @@ import {
   sanitizeHostDuo,
 } from "../lib/hosts";
 import {
-  hasNativeAndroidTtsBridge,
-  speakNativeAndroidTurn,
-  stopNativeAndroidTts,
-  waitForNativeAndroidTtsReady,
-} from "../lib/nativeTts";
-import {
   createSavedStationEntry,
   loadSavedStations,
   persistSavedStations,
@@ -79,19 +75,31 @@ import {
   fetchAutoDjSmart,
   fetchDesktopDownloadInfo,
   generateBreakSmart,
-  isNativeApp,
   lookupDiscArtSmart,
   lookupPlaylistSmart,
   lookupYoutubeMatchSmart,
+  resolveExportFetchUrl,
   searchSongsSmart,
 } from "../lib/apiClient";
 import { masterVoiceAudioToBlobUrl } from "../lib/voiceMastering";
+import {
+  YOUTUBE_NOMINAL_VOLUME,
+  analyzeAndPrepareTrackAudio,
+  clearTrackLoudnessCache,
+  computeYoutubeVolumeTrim,
+  ensureBroadcastAudioBus,
+  getCachedTrackAudio,
+  pinActivePlaybackUrl,
+  prefetchTrackLoudness,
+} from "../lib/audioLeveling";
 import showcaseCassetteDeckImg from "../assets/images/showcase_cassette_deck_1796914406447.jpg";
 import showcaseVinylBoothImg from "../assets/images/showcase_vinyl_booth_1796914408123.jpg";
 import { vinylSfx } from "../lib/sfx";
 import CrateFlipbook from "./CrateFlipbook";
 import CrateOrbAssistant from "./CrateOrbAssistant";
+import FullscreenShowcaseModal from "./FullscreenShowcaseModal";
 import HostSelectorModal from "./HostSelectorModal";
+import MiniBroadcastPlayer from "./MiniBroadcastPlayer";
 import PlayerDeckStage, { type DiscArtInfo } from "./PlayerDeckStage";
 import RetroEqualizerCanvas from "./RetroEqualizerCanvas";
 import SavedStationsModal from "./SavedStationsModal";
@@ -107,9 +115,12 @@ import type {
   HostDuo,
   HostFormat,
   HostPersona,
+  MiniBroadcastAction,
+  MiniBroadcastState,
   PlaybackPhase,
   PlayerDeckMode,
   PlaylistResponse,
+  PopStudioDesktopBridge,
   RecordedMixSegment,
   SavedStation,
   StudioSettings,
@@ -393,6 +404,34 @@ async function getLoadedSpeechVoices(): Promise<SpeechSynthesisVoice[]> {
 const SILENT_AUDIO_PRIME_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
+function createSilentKeepaliveWavUrl(): string {
+  const sampleRate = 8000;
+  const numSamples = 4000;
+  const buffer = new ArrayBuffer(44 + numSamples);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + numSamples, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  writeStr(36, "data");
+  view.setUint32(40, numSamples, true);
+  new Uint8Array(buffer, 44).fill(0x80);
+  const blob = new Blob([buffer], { type: "audio/wav" });
+  return URL.createObjectURL(blob);
+}
+
 function VoiceBars({
   colorClass,
   reducedMotion,
@@ -507,13 +546,11 @@ export default function PopStudio() {
   const [albumPalette, setAlbumPalette] = useState<AlbumPalette>(
     DEFAULT_AMBIENT_PALETTE,
   );
-  const isNativeMobileApp = isNativeApp();
   const [exeDownload, setExeDownload] = useState<{
     url: string;
     filename: string;
     sizeBytes?: number;
   } | null>(() => {
-    if (isNativeMobileApp) return null;
     const envUrl = (
       import.meta.env as { VITE_WINDOWS_EXE_URL?: string }
     ).VITE_WINDOWS_EXE_URL?.trim();
@@ -525,11 +562,25 @@ export default function PopStudio() {
   const isDesktopApp =
     typeof window !== "undefined" &&
     Boolean(
-      (window as Window & { popStudioDesktop?: { isDesktop?: boolean } })
+      (window as Window & { popStudioDesktop?: PopStudioDesktopBridge })
         .popStudioDesktop?.isDesktop,
     );
+  const [detachMode, setDetachMode] = useState<
+    "none" | "desktop" | "pip" | "floating"
+  >("none");
+  const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
+  const pipWindowRef = useRef<Window | null>(null);
+  const [isFullscreenShowcase, setIsFullscreenShowcase] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [fullscreenBlockedByFrame, setFullscreenBlockedByFrame] = useState(false);
+  const enteredNativeFsRef = useRef(false);
+  const enteredDesktopFsRef = useRef(false);
+  const lastMiniIpcSentAtRef = useRef<number>(0);
+  const lastMiniSignatureRef = useRef<string>("");
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const keepaliveAudioRef = useRef<HTMLAudioElement | null>(null);
+  const keepaliveUrlRef = useRef<string | null>(null);
   const ytMonitorRef = useRef<YouTubePlayerHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const matchFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -545,7 +596,9 @@ export default function PopStudio() {
   const activeTrackEngineRef = useRef<"audio" | "youtube">("audio");
   const activeYoutubeCandidateIdxRef = useRef<number>(0);
   const ytLiveVolumeRef = useRef<number>(1);
+  const ytLoudnessTrimRef = useRef<number>(YOUTUBE_NOMINAL_VOLUME);
   const ytLastUiSyncRef = useRef<number>(0);
+  const trackPlayTokenRef = useRef<number>(0);
   const youtubeFallbackSearchedRef = useRef<Set<string>>(new Set());
   const youtubeDesktopWatchTriedRef = useRef<Set<string>>(new Set());
   const youtubeLookupInFlightRef = useRef<Map<string, Promise<string | null>>>(
@@ -555,6 +608,7 @@ export default function PopStudio() {
   const showNameRef = useRef<string>(showName);
   const modeRef = useRef<BanterMode>(banterMode);
   const isPlayingRef = useRef<boolean>(isPlaying);
+  const intendedPlayingRef = useRef<boolean>(false);
   const fadeEnabledRef = useRef<boolean>(fadeEnabled);
   const sfxEnabledRef = useRef<boolean>(sfxEnabled);
   const autoDjEnabledRef = useRef<boolean>(autoDjEnabled);
@@ -568,6 +622,9 @@ export default function PopStudio() {
   const isSkippingFadeRef = useRef<boolean>(false);
   const skipRafRef = useRef<number | null>(null);
   const volumeRafRef = useRef<number | null>(null);
+  const ytRecoveryTimerRef = useRef<number | null>(null);
+  const ytResumeAttemptRef = useRef<number>(0);
+  const audioRecoveryTimerRef = useRef<number | null>(null);
   const prefetchTimerRef = useRef<number | null>(null);
   const pauseTimerRef = useRef<number | null>(null);
   const pauseResolveRef = useRef<((completed: boolean) => void) | null>(null);
@@ -607,10 +664,22 @@ export default function PopStudio() {
 
   const cancelSkipFade = useCallback(() => {
     if (skipRafRef.current !== null) {
-      cancelAnimationFrame(skipRafRef.current);
+      window.clearInterval(skipRafRef.current);
       skipRafRef.current = null;
     }
     isSkippingFadeRef.current = false;
+  }, []);
+
+  const clearPlaybackRecoveryTimers = useCallback(() => {
+    if (ytRecoveryTimerRef.current !== null) {
+      window.clearTimeout(ytRecoveryTimerRef.current);
+      ytRecoveryTimerRef.current = null;
+    }
+    if (audioRecoveryTimerRef.current !== null) {
+      window.clearTimeout(audioRecoveryTimerRef.current);
+      audioRecoveryTimerRef.current = null;
+    }
+    ytResumeAttemptRef.current = 0;
   }, []);
 
   const cancelPrefetchTimer = useCallback(() => {
@@ -660,7 +729,6 @@ export default function PopStudio() {
       speechTimerRef.current = null;
     }
     setSpeechTurnIndex(null);
-    stopNativeAndroidTts();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
@@ -671,6 +739,8 @@ export default function PopStudio() {
   }, []);
 
   const revokeAllObjectUrls = useCallback(() => {
+    pinActivePlaybackUrl(null);
+    clearTrackLoudnessCache();
     for (const url of objectUrlsRef.current) {
       URL.revokeObjectURL(url);
     }
@@ -752,7 +822,7 @@ export default function PopStudio() {
   }, []);
 
   useEffect(() => {
-    if (isDesktopApp || isNativeMobileApp) return;
+    if (isDesktopApp) return;
     let cancelled = false;
     fetchDesktopDownloadInfo()
       .then((data) => {
@@ -769,16 +839,21 @@ export default function PopStudio() {
     return () => {
       cancelled = true;
     };
-  }, [isDesktopApp, isNativeMobileApp]);
+  }, [isDesktopApp]);
 
   useEffect(() => {
     return () => {
       cancelSkipFade();
+      clearPlaybackRecoveryTimers();
       cancelPrefetchTimer();
       cancelCommentaryPause();
       cancelBrowserSpeech();
       if (volumeRafRef.current !== null) {
-        cancelAnimationFrame(volumeRafRef.current);
+        window.clearInterval(volumeRafRef.current);
+      }
+      if (keepaliveUrlRef.current) {
+        URL.revokeObjectURL(keepaliveUrlRef.current);
+        keepaliveUrlRef.current = null;
       }
       revokeAllObjectUrls();
     };
@@ -787,24 +862,52 @@ export default function PopStudio() {
     cancelCommentaryPause,
     cancelPrefetchTimer,
     cancelSkipFade,
+    clearPlaybackRecoveryTimers,
     revokeAllObjectUrls,
   ]);
 
-  // Smooth volume envelope loop & time polling for both HTML5 audio and YouTube player
+  // Keep a silent top-level <audio> stream active during broadcast so browsers do not throttle timers or suspend YouTube/audio on tab switch
+  useEffect(() => {
+    const keepalive = keepaliveAudioRef.current;
+    if (!keepalive) return;
+
+    if (isPlaying && phase !== "idle") {
+      if (!keepaliveUrlRef.current) {
+        keepaliveUrlRef.current = createSilentKeepaliveWavUrl();
+      }
+      if (keepalive.src !== keepaliveUrlRef.current) {
+        keepalive.src = keepaliveUrlRef.current;
+      }
+      keepalive.volume = 0.005;
+      if (keepalive.paused) {
+        void keepalive.play().catch(() => {});
+      }
+    } else if (!keepalive.paused) {
+      keepalive.pause();
+    }
+  }, [isPlaying, phase]);
+
+  // Interval-driven volume envelope & time polling (runs reliably even when tab is backgrounded, unlike requestAnimationFrame)
   useEffect(() => {
     if (volumeRafRef.current !== null) {
-      cancelAnimationFrame(volumeRafRef.current);
+      window.clearInterval(volumeRafRef.current);
       volumeRafRef.current = null;
     }
 
-    const tickVolume = (nowMs: number) => {
+    const tickVolume = () => {
+      const nowMs = performance.now();
+      const isTabHidden =
+        typeof document !== "undefined" && Boolean(document.hidden);
       const s = studioSettingsRef.current;
       const masterMul =
         (isMutedRef.current ? 0 : 1) * sleepFadeMultiplierRef.current;
 
       if (phaseRef.current !== "playing-track") {
         if (!isSkippingFadeRef.current && audioRef.current) {
-          audioRef.current.volume = Math.max(0, Math.min(1, s.voiceVolume * masterMul));
+          audioRef.current.volume = Math.max(
+            0,
+            Math.min(1, s.voiceVolume * masterMul),
+          );
         }
         setFadeStage(null);
         return;
@@ -814,24 +917,34 @@ export default function PopStudio() {
         const yt = ytMonitorRef.current;
         const t = yt?.getCurrentTime() ?? 0;
         const d = yt?.getDuration() ?? 0;
+        const ytNominalMax = Math.max(
+          0.1,
+          Math.min(1, s.musicVolume * ytLoudnessTrimRef.current),
+        );
 
         if (!isSkippingFadeRef.current) {
-          let targetVolume = s.musicVolume * masterMul;
+          let targetVolume = ytNominalMax * masterMul;
           if (!fadeEnabledRef.current) {
             setFadeStage(null);
           } else {
             const fadeSec = Math.max(1, Math.min(6, s.fadeSeconds));
-            let fadeIn = 1;
-            if (t < fadeSec) {
-              fadeIn = easeCosine(t / fadeSec);
-            }
-            let fadeOut = 1;
-            if (d > fadeSec * 2 && d - t <= fadeSec) {
-              fadeOut = easeCosine(Math.max(0, d - t) / fadeSec);
-            }
+            // Do not stall fade-in at quiet volume when tab is backgrounded
+            const fadeIn = isTabHidden
+              ? 1
+              : t < fadeSec
+                ? easeCosine(t / fadeSec)
+                : 1;
+            const fadeOut =
+              d > fadeSec * 2 && d - t <= fadeSec
+                ? easeCosine(Math.max(0, d - t) / fadeSec)
+                : 1;
+            const minAudibleFloor =
+              !isMutedRef.current && masterMul > 0
+                ? Math.min(0.03, ytNominalMax * masterMul)
+                : 0;
             targetVolume = Math.max(
-              0,
-              Math.min(1, Math.min(fadeIn, fadeOut) * s.musicVolume * masterMul),
+              minAudibleFloor,
+              Math.min(1, Math.min(fadeIn, fadeOut) * ytNominalMax * masterMul),
             );
             if (fadeOut < 0.98) {
               setFadeStage("out");
@@ -842,19 +955,17 @@ export default function PopStudio() {
             }
           }
 
-          yt?.setVolume(targetVolume);
-          ytLiveVolumeRef.current = targetVolume;
+          if (Math.abs(targetVolume - ytLiveVolumeRef.current) >= 0.008) {
+            yt?.setVolume(targetVolume);
+            ytLiveVolumeRef.current = targetVolume;
+          }
         }
 
-        if (nowMs - ytLastUiSyncRef.current >= 180) {
+        if (isTabHidden || nowMs - ytLastUiSyncRef.current >= 180) {
           ytLastUiSyncRef.current = nowMs;
           setCurrentTime(t);
           if (d > 0) setDuration(d);
           setYtLiveVolume(ytLiveVolumeRef.current);
-        }
-
-        if (isPlayingRef.current && phaseRef.current === "playing-track") {
-          volumeRafRef.current = requestAnimationFrame(tickVolume);
         }
         return;
       }
@@ -871,15 +982,15 @@ export default function PopStudio() {
           const d = Number.isFinite(audio.duration) ? audio.duration : 0;
           const fadeSec = Math.max(1, Math.min(6, s.fadeSeconds));
 
-          let fadeIn = 1;
-          if (t < fadeSec) {
-            fadeIn = easeCosine(t / fadeSec);
-          }
-
-          let fadeOut = 1;
-          if (d > fadeSec * 2 && d - t <= fadeSec) {
-            fadeOut = easeCosine(Math.max(0, d - t) / fadeSec);
-          }
+          const fadeIn = isTabHidden
+            ? 1
+            : t < fadeSec
+              ? easeCosine(t / fadeSec)
+              : 1;
+          const fadeOut =
+            d > fadeSec * 2 && d - t <= fadeSec
+              ? easeCosine(Math.max(0, d - t) / fadeSec)
+              : 1;
 
           const targetVolume = Math.max(
             0,
@@ -896,16 +1007,13 @@ export default function PopStudio() {
           }
         }
       }
-
-      if (isPlayingRef.current && phaseRef.current === "playing-track") {
-        volumeRafRef.current = requestAnimationFrame(tickVolume);
-      }
     };
 
     const masterMul =
       (isMutedRef.current ? 0 : 1) * sleepFadeMultiplierRef.current;
     if (isPlaying && phase === "playing-track") {
-      volumeRafRef.current = requestAnimationFrame(tickVolume);
+      tickVolume();
+      volumeRafRef.current = window.setInterval(tickVolume, 100);
     } else if (phase === "playing-break" && audioRef.current) {
       audioRef.current.volume = Math.max(
         0,
@@ -918,9 +1026,13 @@ export default function PopStudio() {
         Math.min(1, studioSettingsRef.current.musicVolume * masterMul),
       );
       if (activeTrackEngineRef.current === "youtube") {
-        ytMonitorRef.current?.setVolume(targetMusicVol);
-        ytLiveVolumeRef.current = targetMusicVol;
-        setYtLiveVolume(targetMusicVol);
+        const scaledYtVol = Math.max(
+          0,
+          Math.min(1, targetMusicVol * ytLoudnessTrimRef.current),
+        );
+        ytMonitorRef.current?.setVolume(scaledYtVol);
+        ytLiveVolumeRef.current = scaledYtVol;
+        setYtLiveVolume(scaledYtVol);
       } else if (audioRef.current) {
         audioRef.current.volume = targetMusicVol;
       }
@@ -929,7 +1041,7 @@ export default function PopStudio() {
 
     return () => {
       if (volumeRafRef.current !== null) {
-        cancelAnimationFrame(volumeRafRef.current);
+        window.clearInterval(volumeRafRef.current);
         volumeRafRef.current = null;
       }
     };
@@ -943,6 +1055,89 @@ export default function PopStudio() {
     studioSettings.musicVolume,
     studioSettings.voiceVolume,
   ]);
+
+  // Recover playback immediately if the browser tries to pause or mute audio/YouTube on tab switch
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let checkTimerA: number | null = null;
+    let checkTimerB: number | null = null;
+
+    const clearChecks = () => {
+      if (checkTimerA !== null) {
+        window.clearTimeout(checkTimerA);
+        checkTimerA = null;
+      }
+      if (checkTimerB !== null) {
+        window.clearTimeout(checkTimerB);
+        checkTimerB = null;
+      }
+    };
+
+    const verifyBackgroundPlayback = () => {
+      if (!intendedPlayingRef.current || isSkippingFadeRef.current) return;
+      const keepalive = keepaliveAudioRef.current;
+      if (keepalive && keepalive.paused && keepaliveUrlRef.current) {
+        void keepalive.play().catch(() => {});
+      }
+
+      if (
+        phaseRef.current === "playing-track" &&
+        activeTrackEngineRef.current === "youtube"
+      ) {
+        const yt = ytMonitorRef.current;
+        if (!yt) return;
+        const state = yt.getPlayerState();
+        if (state !== 1 && state !== 3) {
+          yt.play();
+        }
+        return;
+      }
+
+      const audio = audioRef.current;
+      if (
+        audio &&
+        audio.paused &&
+        !audio.ended &&
+        audio.src &&
+        ((phaseRef.current === "playing-track" &&
+          activeTrackEngineRef.current === "audio") ||
+          phaseRef.current === "playing-break")
+      ) {
+        void audio.play().catch(() => {});
+      }
+    };
+
+    const onVisibilityChange = () => {
+      clearChecks();
+      if (document.hidden) {
+        if (!intendedPlayingRef.current) return;
+        verifyBackgroundPlayback();
+        checkTimerA = window.setTimeout(verifyBackgroundPlayback, 250);
+        checkTimerB = window.setTimeout(verifyBackgroundPlayback, 1100);
+      } else {
+        if (
+          phaseRef.current === "playing-track" &&
+          activeTrackEngineRef.current === "youtube"
+        ) {
+          const t = ytMonitorRef.current?.getCurrentTime() ?? 0;
+          const d = ytMonitorRef.current?.getDuration() ?? 0;
+          setCurrentTime(t);
+          if (d > 0) setDuration(d);
+        } else if (audioRef.current && audioRef.current.src) {
+          setCurrentTime(audioRef.current.currentTime);
+          if (Number.isFinite(audioRef.current.duration)) {
+            setDuration(audioRef.current.duration);
+          }
+        }
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearChecks();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
 
   const activeTurnIndex = useMemo(() => {
     if (phase !== "playing-break") return -1;
@@ -1313,13 +1508,14 @@ export default function PopStudio() {
         return;
       }
 
-      // Prefetch upcoming break 1.5s into playback so transitions are instant
+      // Prefetch upcoming track audio loudness + break 1.5s into playback so transitions are instant & leveled
       prefetchTimerRef.current = window.setTimeout(() => {
         prefetchTimerRef.current = null;
         if (
           sessionIdRef.current === sessionId &&
           phaseRef.current === "playing-track"
         ) {
+          prefetchTrackLoudness(nextTrack);
           void getOrPrefetchBreak(
             sessionId,
             nextIdx,
@@ -1339,7 +1535,7 @@ export default function PopStudio() {
     ],
   );
 
-  // Pre-warm opening Show Intro while user views/arranges the crate so Start the Show launches quickly
+  // Pre-warm opening Show Intro and first track loudness while user views/arranges the crate
   const firstPlayableTrack = useMemo(
     () =>
       tracks.find((t) => canPlayTrack(t, studioSettings.youtubeFullSongs)) ??
@@ -1353,12 +1549,11 @@ export default function PopStudio() {
   );
 
   useEffect(() => {
-    if (
-      studioView !== "arrange" ||
-      banterMode === "chill" ||
-      !firstPlayableTrack ||
-      firstPlayableIndex < 0
-    ) {
+    if (studioView !== "arrange" || !firstPlayableTrack) {
+      return;
+    }
+    prefetchTrackLoudness(firstPlayableTrack);
+    if (banterMode === "chill" || firstPlayableIndex < 0) {
       return;
     }
 
@@ -1412,6 +1607,9 @@ export default function PopStudio() {
       const audio = audioRef.current;
       if (!audio || !track.preview) return;
 
+      const myPlayToken = (trackPlayTokenRef.current += 1);
+      const activeSession = sessionIdRef.current;
+
       ytMonitorRef.current?.stop();
       activeTrackEngineRef.current = "audio";
       setActiveTrackEngine("audio");
@@ -1424,19 +1622,70 @@ export default function PopStudio() {
       setCurrentTime(0);
       setDuration(0);
 
-      audio.volume = fadeEnabledRef.current
+      const bus = ensureBroadcastAudioBus(audio);
+      bus?.resume();
+
+      let prepared = getCachedTrackAudio(track);
+      if (!prepared) {
+        const analysisPromise = analyzeAndPrepareTrackAudio(track);
+        const raced = await Promise.race([
+          analysisPromise,
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 650)),
+        ]);
+        if (
+          trackPlayTokenRef.current !== myPlayToken ||
+          sessionIdRef.current !== activeSession
+        ) {
+          return;
+        }
+        prepared = raced;
+        if (!prepared) {
+          void analysisPromise.then((late) => {
+            if (
+              late &&
+              trackPlayTokenRef.current === myPlayToken &&
+              sessionIdRef.current === activeSession &&
+              phaseRef.current === "playing-track" &&
+              activeTrackEngineRef.current === "audio"
+            ) {
+              ensureBroadcastAudioBus(audioRef.current)?.setMode("music", late.gain);
+            }
+          });
+        }
+      }
+
+      const playbackUrl =
+        prepared?.playbackUrl ??
+        (track.isLocalFile ? track.preview : resolveExportFetchUrl(track.preview));
+      const trackGain = prepared?.gain ?? 1.0;
+      pinActivePlaybackUrl(playbackUrl);
+      bus?.setMode("music", trackGain);
+
+      const isTabHidden =
+        typeof document !== "undefined" && Boolean(document.hidden);
+      const shouldFadeIn = fadeEnabledRef.current && !isTabHidden;
+      audio.volume = isMutedRef.current
         ? 0
-        : studioSettingsRef.current.musicVolume;
+        : shouldFadeIn
+          ? 0
+          : studioSettingsRef.current.musicVolume;
       audio.playbackRate = 1;
-      setFadeStage(fadeEnabledRef.current ? "in" : null);
-      audio.src = track.preview;
+      setFadeStage(shouldFadeIn ? "in" : null);
+      audio.src = playbackUrl;
       audio.load();
 
       const useNeedleSfx =
         sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled;
 
       try {
+        intendedPlayingRef.current = true;
         await audio.play();
+        if (
+          trackPlayTokenRef.current !== myPlayToken ||
+          sessionIdRef.current !== activeSession
+        ) {
+          return;
+        }
         if (useNeedleSfx) vinylSfx.playNeedleDrop();
         activeRecordedIdRef.current = appendRecordedSegment({
           kind: "track",
@@ -1449,6 +1698,7 @@ export default function PopStudio() {
         setIsPlaying(true);
         isPlayingRef.current = true;
       } catch {
+        intendedPlayingRef.current = false;
         setIsPlaying(false);
         isPlayingRef.current = false;
       }
@@ -1458,6 +1708,7 @@ export default function PopStudio() {
 
   const playTrackAudio = useCallback(
     async (targetIndex: number) => {
+      trackPlayTokenRef.current += 1;
       finalizeActiveRecordedSegment(false);
       cancelSkipFade();
       cancelCommentaryPause();
@@ -1522,17 +1773,52 @@ export default function PopStudio() {
         setCurrentTime(0);
         setDuration(0);
 
-        const initVol = fadeEnabledRef.current
+        const cachedLoudness = getCachedTrackAudio(track);
+        const initialYtTrim = computeYoutubeVolumeTrim(
+          cachedLoudness?.rmsDb ?? null,
+          ytMonitorRef.current.isDesktopWatch?.() ?? false,
+        );
+        ytLoudnessTrimRef.current = initialYtTrim;
+        if (!cachedLoudness && track.preview) {
+          void analyzeAndPrepareTrackAudio(track).then((prepared) => {
+            if (
+              prepared &&
+              sessionIdRef.current === activeSession &&
+              tracksRef.current[indexRef.current]?.id === track.id &&
+              phaseRef.current === "playing-track" &&
+              activeTrackEngineRef.current === "youtube"
+            ) {
+              ytLoudnessTrimRef.current = computeYoutubeVolumeTrim(
+                prepared.rmsDb,
+                ytMonitorRef.current?.isDesktopWatch?.() ?? false,
+              );
+            }
+          });
+        }
+
+        const isTabHidden =
+          typeof document !== "undefined" && Boolean(document.hidden);
+        const shouldFadeIn = fadeEnabledRef.current && !isTabHidden;
+        const maxYtVol = Math.max(
+          0.1,
+          Math.min(1, studioSettingsRef.current.musicVolume * initialYtTrim),
+        );
+        // Start YouTube above 0 when not muted so Chromium never classifies it as a muted background video
+        const initVol = isMutedRef.current
           ? 0
-          : studioSettingsRef.current.musicVolume;
+          : shouldFadeIn
+            ? Math.min(0.04, maxYtVol)
+            : maxYtVol;
         ytLiveVolumeRef.current = initVol;
         setYtLiveVolume(initVol);
-        setFadeStage(fadeEnabledRef.current ? "in" : null);
+        setFadeStage(shouldFadeIn ? "in" : null);
 
         const useNeedleSfx =
           sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled;
         if (useNeedleSfx) vinylSfx.playNeedleDrop();
 
+        clearPlaybackRecoveryTimers();
+        intendedPlayingRef.current = true;
         youtubeFallbackSearchedRef.current.delete(track.id);
         youtubeDesktopWatchTriedRef.current.delete(track.id);
         ytMonitorRef.current.loadAndPlay(resolvedYoutubeId, initVol);
@@ -1600,6 +1886,8 @@ export default function PopStudio() {
         audioRef.current.playbackRate = 1;
         audioRef.current.volume = studioSettingsRef.current.musicVolume;
       }
+      intendedPlayingRef.current = false;
+      clearPlaybackRecoveryTimers();
       setPhase("idle");
       phaseRef.current = "idle";
       setIsPlaying(false);
@@ -1648,21 +1936,9 @@ export default function PopStudio() {
       setDuration(totalEstimatedDuration);
       setCurrentTime(0);
 
-      const useNativeAndroidTts = await waitForNativeAndroidTtsReady();
-      if (
-        speechRunIdRef.current !== runId ||
-        sessionIdRef.current !== sessionId ||
-        phaseRef.current !== "playing-break"
-      ) {
-        return;
-      }
-
       const speechSupported =
         typeof window !== "undefined" && "speechSynthesis" in window;
-      const voices =
-        !useNativeAndroidTts && speechSupported
-          ? await getLoadedSpeechVoices()
-          : [];
+      const voices = speechSupported ? await getLoadedSpeechVoices() : [];
       if (
         speechRunIdRef.current !== runId ||
         sessionIdRef.current !== sessionId ||
@@ -1675,12 +1951,10 @@ export default function PopStudio() {
       const { voiceA, voiceB, singleVoice, hasEnglishVoice } =
         pickBrowserSpeechDuo(voices, activeHosts);
 
-      // On Web, still speak with default OS voice if getVoices() hasn't populated yet
+      // On Web/Desktop, still speak with default OS voice if getVoices() hasn't populated yet
       const canSpeak =
-        !useNativeAndroidTts &&
-        speechSupported &&
-        (hasEnglishVoice || voices.length === 0);
-      if (!useNativeAndroidTts && speechSupported && voices.length > 0 && !hasEnglishVoice) {
+        speechSupported && (hasEnglishVoice || voices.length === 0);
+      if (speechSupported && voices.length > 0 && !hasEnglishVoice) {
         setTtsNotice((prev) =>
           prev
             ? prev.includes("English")
@@ -1722,75 +1996,6 @@ export default function PopStudio() {
           .replace(/\|([^|]+)\|/g, "$1")
           .replace(/\s+/g, " ")
           .trim();
-
-        if (useNativeAndroidTts) {
-          const voiceOption = getVoiceOption(hostPersona.voice);
-          const nativeRate = Math.max(
-            0.78,
-            Math.min(
-              1.32,
-              voiceOption.browserRate * (hostPersona.speed ?? 1.0),
-            ),
-          );
-          const nativePitch = Math.max(
-            0.74,
-            Math.min(
-              1.35,
-              voiceOption.browserPitch * (hostPersona.pitch ?? 1.0),
-            ),
-          );
-
-          let turnStartMs = performance.now();
-          const progressTimer = window.setInterval(() => {
-            if (speechPausedRef.current) return;
-            const elapsedSec = (performance.now() - turnStartMs) / 1000;
-            setCurrentTime(
-              Math.min(totalEstimatedDuration, elapsedBeforeTurn + elapsedSec),
-            );
-          }, 220);
-
-          try {
-            await speakNativeAndroidTurn({
-              text: cleanSpoken || turn.text,
-              rate: nativeRate,
-              pitch: nativePitch,
-              gender: voiceOption.gender,
-              slotIndex: slot === "A" ? 0 : 1,
-              maxWaitMs: hardMaxMs,
-              onStart: () => {
-                turnStartMs = performance.now();
-              },
-            });
-          } catch {
-            // If native TTS reports an utterance error, wait remaining reading pacing briefly
-            await new Promise((r) =>
-              window.setTimeout(r, Math.min(2600, estimatedMs)),
-            );
-          } finally {
-            window.clearInterval(progressTimer);
-          }
-
-          while (
-            speechPausedRef.current &&
-            speechRunIdRef.current === runId &&
-            sessionIdRef.current === sessionId &&
-            phaseRef.current === "playing-break"
-          ) {
-            await new Promise((r) => window.setTimeout(r, 150));
-          }
-
-          if (
-            i < breakTurns.length - 1 &&
-            speechRunIdRef.current === runId &&
-            sessionIdRef.current === sessionId &&
-            phaseRef.current === "playing-break"
-          ) {
-            await new Promise((r) => window.setTimeout(r, 220));
-          }
-
-          elapsedBeforeTurn += estimatedMs / 1000;
-          continue;
-        }
 
         await new Promise<void>((resolve) => {
           let settled = false;
@@ -1965,6 +2170,8 @@ export default function PopStudio() {
       const list = explicitList ?? tracksRef.current;
       const playableIndex = findNextPlayableIndex(requestedIndex, list);
       if (playableIndex === -1) {
+        intendedPlayingRef.current = false;
+        clearPlaybackRecoveryTimers();
         setPhase("idle");
         phaseRef.current = "idle";
         setIsPlaying(false);
@@ -1975,6 +2182,7 @@ export default function PopStudio() {
         );
         return;
       }
+      intendedPlayingRef.current = true;
 
       const nextTrack = list[playableIndex];
       const activeSession = sessionIdRef.current;
@@ -2119,6 +2327,10 @@ export default function PopStudio() {
             const activeDuo = hostsRef.current;
             const isSolo = studioSettingsRef.current.hostFormat === "solo";
             setSpeechTurnIndex(null);
+            const bus = ensureBroadcastAudioBus(audioRef.current);
+            bus?.resume();
+            bus?.setMode("voice", 1.0);
+            pinActivePlaybackUrl(breakData.audioUrl);
             audioRef.current.pause();
             audioRef.current.volume = studioSettingsRef.current.voiceVolume;
             audioRef.current.playbackRate = 1;
@@ -2289,6 +2501,10 @@ export default function PopStudio() {
           const activeDuo = hostsRef.current;
           const isSolo = studioSettingsRef.current.hostFormat === "solo";
           setSpeechTurnIndex(null);
+          const bus = ensureBroadcastAudioBus(audioRef.current);
+          bus?.resume();
+          bus?.setMode("voice", 1.0);
+          pinActivePlaybackUrl(outroData.audioUrl);
           audioRef.current.pause();
           audioRef.current.volume = studioSettingsRef.current.voiceVolume;
           audioRef.current.playbackRate = 1;
@@ -2447,11 +2663,13 @@ export default function PopStudio() {
     ) {
       return;
     }
+    clearPlaybackRecoveryTimers();
+    intendedPlayingRef.current = true;
     const ytDur = ytMonitorRef.current?.getDuration() ?? 0;
     if (ytDur > 0) setDuration(ytDur);
     setIsPlaying(true);
     isPlayingRef.current = true;
-  }, []);
+  }, [clearPlaybackRecoveryTimers]);
 
   const handleYoutubePaused = useCallback(() => {
     if (
@@ -2461,12 +2679,84 @@ export default function PopStudio() {
     ) {
       return;
     }
-    setIsPlaying(false);
-    isPlayingRef.current = false;
-  }, []);
+
+    if (!intendedPlayingRef.current) {
+      setIsPlaying(false);
+      isPlayingRef.current = false;
+      return;
+    }
+
+    // Browser or YouTube auto-paused when tab was hidden/unfocused — immediately recover playback
+    if (ytRecoveryTimerRef.current !== null) {
+      window.clearTimeout(ytRecoveryTimerRef.current);
+      ytRecoveryTimerRef.current = null;
+    }
+    ytMonitorRef.current?.play();
+
+    ytRecoveryTimerRef.current = window.setTimeout(() => {
+      ytRecoveryTimerRef.current = null;
+      if (
+        !intendedPlayingRef.current ||
+        phaseRef.current !== "playing-track" ||
+        activeTrackEngineRef.current !== "youtube"
+      ) {
+        return;
+      }
+      const state = ytMonitorRef.current?.getPlayerState() ?? -1;
+      if (state === 1 || state === 3) {
+        ytResumeAttemptRef.current = 0;
+        return;
+      }
+
+      if (ytResumeAttemptRef.current < 2) {
+        ytResumeAttemptRef.current += 1;
+        ytMonitorRef.current?.play();
+        ytRecoveryTimerRef.current = window.setTimeout(() => {
+          ytRecoveryTimerRef.current = null;
+          if (
+            !intendedPlayingRef.current ||
+            phaseRef.current !== "playing-track" ||
+            activeTrackEngineRef.current !== "youtube"
+          ) {
+            return;
+          }
+          const retryState = ytMonitorRef.current?.getPlayerState() ?? -1;
+          if (retryState === 1 || retryState === 3) {
+            ytResumeAttemptRef.current = 0;
+            return;
+          }
+          const track = tracksRef.current[indexRef.current];
+          if (typeof document !== "undefined" && document.hidden && track?.preview) {
+            setNotice(
+              "Switched to background-safe audio stream so music continues while you work.",
+            );
+            void playAudioPreviewOnElement(indexRef.current, track);
+            return;
+          }
+          intendedPlayingRef.current = false;
+          setIsPlaying(false);
+          isPlayingRef.current = false;
+        }, 1600);
+        return;
+      }
+
+      const track = tracksRef.current[indexRef.current];
+      if (typeof document !== "undefined" && document.hidden && track?.preview) {
+        setNotice(
+          "Switched to background-safe audio stream so music continues while you work.",
+        );
+        void playAudioPreviewOnElement(indexRef.current, track);
+        return;
+      }
+      intendedPlayingRef.current = false;
+      setIsPlaying(false);
+      isPlayingRef.current = false;
+    }, 350);
+  }, [clearPlaybackRecoveryTimers, playAudioPreviewOnElement]);
 
   const handleYoutubeEnded = useCallback(() => {
     cancelSkipFade();
+    clearPlaybackRecoveryTimers();
     if (
       phaseRef.current !== "playing-track" ||
       activeTrackEngineRef.current !== "youtube"
@@ -2475,7 +2765,7 @@ export default function PopStudio() {
     }
     const prevTrack = tracksRef.current[indexRef.current] ?? null;
     void advanceAfterTrack(prevTrack, true);
-  }, [advanceAfterTrack, cancelSkipFade]);
+  }, [advanceAfterTrack, cancelSkipFade, clearPlaybackRecoveryTimers]);
 
   const handleYoutubeError = useCallback(async () => {
     if (
@@ -2497,13 +2787,56 @@ export default function PopStudio() {
       nextCandIdx += 1;
     }
 
+    const getInitialYtVolume = (forDesktopWatch = false) => {
+      const hidden = typeof document !== "undefined" && Boolean(document.hidden);
+      if (isMutedRef.current) return 0;
+      const trim = forDesktopWatch
+        ? computeYoutubeVolumeTrim(
+            getCachedTrackAudio(track)?.rmsDb ?? null,
+            true,
+          )
+        : ytLoudnessTrimRef.current;
+      const maxVol = Math.max(
+        0.1,
+        Math.min(1, studioSettingsRef.current.musicVolume * trim),
+      );
+      if (fadeEnabledRef.current && !hidden) {
+        return Math.min(0.04, maxVol);
+      }
+      return maxVol;
+    };
+
+    const watchVideoId = track?.youtubeId ?? candidates[0] ?? null;
+    if (
+      track &&
+      watchVideoId &&
+      ytMonitorRef.current?.canUseDesktopWatchFallback?.() &&
+      !youtubeDesktopWatchTriedRef.current.has(track.id)
+    ) {
+      youtubeDesktopWatchTriedRef.current.add(track.id);
+      const desktopTrim = computeYoutubeVolumeTrim(
+        getCachedTrackAudio(track)?.rmsDb ?? null,
+        true,
+      );
+      const initVol = getInitialYtVolume(true);
+      ytLoudnessTrimRef.current = desktopTrim;
+      ytLiveVolumeRef.current = initVol;
+      setYtLiveVolume(initVol);
+      if (ytMonitorRef.current.loadDesktopWatch(watchVideoId, initVol)) {
+        setNotice("Playing full track via Desktop Player.");
+        return;
+      }
+      ytLoudnessTrimRef.current = computeYoutubeVolumeTrim(
+        getCachedTrackAudio(track)?.rmsDb ?? null,
+        false,
+      );
+    }
+
     if (nextCandIdx < candidates.length && ytMonitorRef.current) {
       const nextVideoId = candidates[nextCandIdx];
       activeYoutubeCandidateIdxRef.current = nextCandIdx;
       setActiveYoutubeId(nextVideoId);
-      const initVol = fadeEnabledRef.current
-        ? 0
-        : studioSettingsRef.current.musicVolume;
+      const initVol = getInitialYtVolume();
       ytLiveVolumeRef.current = initVol;
       setYtLiveVolume(initVol);
       ytMonitorRef.current.loadAndPlay(nextVideoId, initVol);
@@ -2550,37 +2883,33 @@ export default function PopStudio() {
         const firstFresh = freshCandidates[0];
         activeYoutubeCandidateIdxRef.current = candidates.length;
         setActiveYoutubeId(firstFresh);
-        const initVol = fadeEnabledRef.current
-          ? 0
-          : studioSettingsRef.current.musicVolume;
+        const canUseDesktop =
+          ytMonitorRef.current.canUseDesktopWatchFallback?.() ?? false;
+        const initVol = getInitialYtVolume(canUseDesktop);
+        if (canUseDesktop) {
+          ytLoudnessTrimRef.current = computeYoutubeVolumeTrim(
+            getCachedTrackAudio(track)?.rmsDb ?? null,
+            true,
+          );
+        }
         ytLiveVolumeRef.current = initVol;
         setYtLiveVolume(initVol);
-        ytMonitorRef.current.loadAndPlay(firstFresh, initVol);
+        if (
+          canUseDesktop &&
+          ytMonitorRef.current.loadDesktopWatch(firstFresh, initVol)
+        ) {
+          return;
+        }
+        ytLoudnessTrimRef.current = computeYoutubeVolumeTrim(
+          getCachedTrackAudio(track)?.rmsDb ?? null,
+          false,
+        );
+        ytMonitorRef.current.loadAndPlay(firstFresh, getInitialYtVolume(false));
         return;
       }
     }
 
     const latestTrack = tracksRef.current[indexAtError] ?? track;
-    const latestCandidates = latestTrack?.youtubeCandidates ?? candidates;
-    const watchVideoId = latestTrack?.youtubeId ?? latestCandidates[0] ?? null;
-
-    if (
-      latestTrack &&
-      watchVideoId &&
-      ytMonitorRef.current?.canUseDesktopWatchFallback?.() &&
-      !youtubeDesktopWatchTriedRef.current.has(latestTrack.id)
-    ) {
-      youtubeDesktopWatchTriedRef.current.add(latestTrack.id);
-      const initVol = fadeEnabledRef.current
-        ? 0
-        : studioSettingsRef.current.musicVolume;
-      ytLiveVolumeRef.current = initVol;
-      setYtLiveVolume(initVol);
-      if (ytMonitorRef.current.loadDesktopWatch(watchVideoId, initVol)) {
-        setNotice("Embed restricted — playing full song via Desktop Player.");
-        return;
-      }
-    }
 
     if (latestTrack?.preview) {
       setNotice(
@@ -2608,10 +2937,9 @@ export default function PopStudio() {
     // Pause/Resume cleanly during browser/native-voice commentary without skipping lines
     if (phaseRef.current === "playing-break" && speechTurnIndex !== null) {
       if (isPlayingRef.current) {
+        intendedPlayingRef.current = false;
+        clearPlaybackRecoveryTimers();
         speechPausedRef.current = true;
-        if (hasNativeAndroidTtsBridge()) {
-          stopNativeAndroidTts();
-        }
         if (typeof window !== "undefined" && "speechSynthesis" in window) {
           try {
             window.speechSynthesis.pause();
@@ -2622,6 +2950,7 @@ export default function PopStudio() {
         setIsPlaying(false);
         isPlayingRef.current = false;
       } else {
+        intendedPlayingRef.current = true;
         speechPausedRef.current = false;
         if (typeof window !== "undefined" && "speechSynthesis" in window) {
           try {
@@ -2643,6 +2972,8 @@ export default function PopStudio() {
       const yt = ytMonitorRef.current;
       if (!yt) return;
       if (isPlayingRef.current) {
+        intendedPlayingRef.current = false;
+        clearPlaybackRecoveryTimers();
         cancelSkipFade();
         yt.pause();
         if (sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled) {
@@ -2651,6 +2982,8 @@ export default function PopStudio() {
         setIsPlaying(false);
         isPlayingRef.current = false;
       } else {
+        intendedPlayingRef.current = true;
+        clearPlaybackRecoveryTimers();
         yt.play();
         if (sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled) {
           vinylSfx.playNeedleDrop();
@@ -2668,6 +3001,8 @@ export default function PopStudio() {
     }
 
     if (isPlayingRef.current) {
+      intendedPlayingRef.current = false;
+      clearPlaybackRecoveryTimers();
       cancelSkipFade();
       audio.pause();
       if (sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled) {
@@ -2677,6 +3012,9 @@ export default function PopStudio() {
       isPlayingRef.current = false;
     } else {
       try {
+        intendedPlayingRef.current = true;
+        clearPlaybackRecoveryTimers();
+        ensureBroadcastAudioBus(audio)?.resume();
         await audio.play();
         if (
           phaseRef.current === "playing-track" &&
@@ -2688,11 +3026,18 @@ export default function PopStudio() {
         setIsPlaying(true);
         isPlayingRef.current = true;
       } catch {
+        intendedPlayingRef.current = false;
         setIsPlaying(false);
         isPlayingRef.current = false;
       }
     }
-  }, [cancelSkipFade, showCompleted, speechTurnIndex, startPlaybackAt]);
+  }, [
+    cancelSkipFade,
+    clearPlaybackRecoveryTimers,
+    showCompleted,
+    speechTurnIndex,
+    startPlaybackAt,
+  ]);
 
   const advanceToNextFromSkip = useCallback(() => {
     const prevTrack = tracksRef.current[indexRef.current] ?? null;
@@ -2701,6 +3046,8 @@ export default function PopStudio() {
 
   const handleSkip = useCallback(() => {
     if (tracksRef.current.length === 0) return;
+    intendedPlayingRef.current = true;
+    clearPlaybackRecoveryTimers();
     if (sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled) {
       vinylSfx.playTonearmLift();
     }
@@ -2725,8 +3072,10 @@ export default function PopStudio() {
       sfxEnabledRef.current && studioSettingsRef.current.sfxNeedleEnabled,
     );
 
-    // If user clicks skip again mid-fade, advance right away
-    if (isSkippingFadeRef.current) {
+    // If user clicks skip again mid-fade or tab is hidden, advance right away
+    const isTabHidden =
+      typeof document !== "undefined" && Boolean(document.hidden);
+    if (isSkippingFadeRef.current || isTabHidden) {
       cancelSkipFade();
       ytMonitorRef.current?.stop();
       advanceToNextFromSkip();
@@ -2745,24 +3094,30 @@ export default function PopStudio() {
       const startVol = ytLiveVolumeRef.current;
       const startTime = performance.now();
 
-      const stepYoutubeFadeOut = (now: number) => {
-        if (!isSkippingFadeRef.current || !ytMonitorRef.current) return;
-        const progress = Math.min(1, (now - startTime) / SKIP_FADE_MS);
+      skipRafRef.current = window.setInterval(() => {
+        if (!isSkippingFadeRef.current || !ytMonitorRef.current) {
+          cancelSkipFade();
+          return;
+        }
+        const progress = Math.min(
+          1,
+          (performance.now() - startTime) / SKIP_FADE_MS,
+        );
         const nextVol = Math.max(0, startVol * (1 - easeCosine(progress)));
-        ytMonitorRef.current.setVolume(nextVol);
-        ytLiveVolumeRef.current = nextVol;
-        setYtLiveVolume(nextVol);
-        if (progress < 1) {
-          skipRafRef.current = requestAnimationFrame(stepYoutubeFadeOut);
-        } else {
-          skipRafRef.current = null;
-          isSkippingFadeRef.current = false;
+        if (
+          Math.abs(nextVol - ytLiveVolumeRef.current) >= 0.015 ||
+          nextVol === 0
+        ) {
+          ytMonitorRef.current.setVolume(nextVol);
+          ytLiveVolumeRef.current = nextVol;
+          setYtLiveVolume(nextVol);
+        }
+        if (progress >= 1) {
+          cancelSkipFade();
           ytMonitorRef.current.stop();
           advanceToNextFromSkip();
         }
-      };
-
-      skipRafRef.current = requestAnimationFrame(stepYoutubeFadeOut);
+      }, 45);
       return;
     }
 
@@ -2780,23 +3135,24 @@ export default function PopStudio() {
       const startVol = audio.volume;
       const startTime = performance.now();
 
-      const stepFadeOut = (now: number) => {
-        if (!isSkippingFadeRef.current || !audioRef.current) return;
-        const progress = Math.min(1, (now - startTime) / SKIP_FADE_MS);
+      skipRafRef.current = window.setInterval(() => {
+        if (!isSkippingFadeRef.current || !audioRef.current) {
+          cancelSkipFade();
+          return;
+        }
+        const progress = Math.min(
+          1,
+          (performance.now() - startTime) / SKIP_FADE_MS,
+        );
         audioRef.current.volume = Math.max(
           0,
           startVol * (1 - easeCosine(progress)),
         );
-        if (progress < 1) {
-          skipRafRef.current = requestAnimationFrame(stepFadeOut);
-        } else {
-          skipRafRef.current = null;
-          isSkippingFadeRef.current = false;
+        if (progress >= 1) {
+          cancelSkipFade();
           advanceToNextFromSkip();
         }
-      };
-
-      skipRafRef.current = requestAnimationFrame(stepFadeOut);
+      }, 45);
       return;
     }
 
@@ -2807,6 +3163,7 @@ export default function PopStudio() {
     cancelBrowserSpeech,
     cancelCommentaryPause,
     cancelSkipFade,
+    clearPlaybackRecoveryTimers,
     completeBroadcastCleanly,
     finalizeActiveRecordedSegment,
     playTrackAudio,
@@ -3196,6 +3553,8 @@ export default function PopStudio() {
 
   const handleReturnToCrate = useCallback(() => {
     vinylSfx.playSoftSwitch();
+    intendedPlayingRef.current = false;
+    clearPlaybackRecoveryTimers();
     finalizeActiveRecordedSegment(false);
     sessionIdRef.current += 1;
     cancelSkipFade();
@@ -3249,6 +3608,8 @@ export default function PopStudio() {
           throw new Error("Could not load playlist.");
         }
 
+        intendedPlayingRef.current = false;
+        clearPlaybackRecoveryTimers();
         cancelSkipFade();
         cancelPrefetchTimer();
         cancelBrowserSpeech();
@@ -3306,6 +3667,8 @@ export default function PopStudio() {
     ) => {
       if (orbTracks.length === 0) return;
 
+      intendedPlayingRef.current = false;
+      clearPlaybackRecoveryTimers();
       cancelSkipFade();
       cancelPrefetchTimer();
       cancelBrowserSpeech();
@@ -3743,6 +4106,8 @@ export default function PopStudio() {
       const remainingMs = sleepEndAt - Date.now();
       if (remainingMs <= 0) {
         sleepFadeMultiplierRef.current = 1;
+        intendedPlayingRef.current = false;
+        clearPlaybackRecoveryTimers();
         setSleepMinutes(0);
         setSleepEndAt(null);
         setSleepRemainingSec(0);
@@ -3849,6 +4214,8 @@ export default function PopStudio() {
 
   const handleLoadSavedStation = useCallback(
     (station: SavedStation) => {
+      intendedPlayingRef.current = false;
+      clearPlaybackRecoveryTimers();
       cancelSkipFade();
       cancelCommentaryPause();
       cancelPrefetchTimer();
@@ -4227,7 +4594,106 @@ export default function PopStudio() {
     };
   }, []);
 
-  // Global booth keyboard shortcuts (Space, Left/Right or J/K, M mute, L loop)
+  const requestMonitorFullscreen = useCallback(async () => {
+    const desktopBridge =
+      typeof window !== "undefined"
+        ? (window as Window & { popStudioDesktop?: PopStudioDesktopBridge }).popStudioDesktop
+        : undefined;
+
+    if (desktopBridge?.setFullScreen) {
+      try {
+        const entered = await desktopBridge.setFullScreen(true);
+        enteredDesktopFsRef.current = Boolean(entered);
+        setIsNativeFullscreen(Boolean(entered));
+        setFullscreenBlockedByFrame(false);
+        return;
+      } catch {
+        enteredDesktopFsRef.current = false;
+      }
+    }
+
+    if (typeof document !== "undefined" && !document.fullscreenElement) {
+      const rootEl = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      try {
+        if (typeof rootEl.requestFullscreen === "function") {
+          await rootEl.requestFullscreen();
+        } else if (typeof rootEl.webkitRequestFullscreen === "function") {
+          await rootEl.webkitRequestFullscreen();
+        }
+      } catch {
+        // Ignore permission rejections from embedded frames
+      }
+    }
+
+    const active =
+      typeof document !== "undefined" && Boolean(document.fullscreenElement);
+    enteredNativeFsRef.current = active;
+    setIsNativeFullscreen(active);
+    const inIframe = typeof window !== "undefined" && window.self !== window.top;
+    setFullscreenBlockedByFrame(!active && inIframe);
+  }, []);
+
+  const enterFullscreenShowcase = useCallback(async () => {
+    setIsFullscreenShowcase(true);
+    await requestMonitorFullscreen();
+  }, [requestMonitorFullscreen]);
+
+  const exitFullscreenShowcase = useCallback(async () => {
+    setIsFullscreenShowcase(false);
+    setIsNativeFullscreen(false);
+    setFullscreenBlockedByFrame(false);
+    enteredNativeFsRef.current = false;
+
+    const desktopBridge =
+      typeof window !== "undefined"
+        ? (window as Window & { popStudioDesktop?: PopStudioDesktopBridge }).popStudioDesktop
+        : undefined;
+    if (desktopBridge?.setFullScreen && enteredDesktopFsRef.current) {
+      enteredDesktopFsRef.current = false;
+      try {
+        await desktopBridge.setFullScreen(false);
+      } catch {
+        // Ignore desktop fullscreen exit errors
+      }
+    }
+
+    if (typeof document !== "undefined" && document.fullscreenElement) {
+      try {
+        await document.exitFullscreen?.();
+      } catch {
+        // Ignore fullscreen exit errors
+      }
+    }
+  }, []);
+
+  const toggleFullscreenShowcase = useCallback(async () => {
+    vinylSfx.playSoftSwitch();
+    if (isFullscreenShowcase) {
+      await exitFullscreenShowcase();
+    } else {
+      await enterFullscreenShowcase();
+    }
+  }, [enterFullscreenShowcase, exitFullscreenShowcase, isFullscreenShowcase]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsNativeFullscreen(active);
+      if (active) {
+        setFullscreenBlockedByFrame(false);
+      } else if (enteredNativeFsRef.current) {
+        enteredNativeFsRef.current = false;
+        setIsFullscreenShowcase(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  // Global booth keyboard shortcuts (Space, Left/Right or J/K, M mute, L loop, F fullscreen)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -4247,6 +4713,12 @@ export default function PopStudio() {
         tag === "SELECT" ||
         target?.isContentEditable
       ) {
+        return;
+      }
+
+      if (event.code === "Escape" && isFullscreenShowcase) {
+        event.preventDefault();
+        void exitFullscreenShowcase();
         return;
       }
 
@@ -4276,20 +4748,26 @@ export default function PopStudio() {
       } else if (event.code === "KeyL") {
         event.preventDefault();
         toggleLoop();
+      } else if (event.code === "KeyF") {
+        event.preventDefault();
+        void toggleFullscreenShowcase();
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    exitFullscreenShowcase,
     handleLaunchRadioFromCrate,
     handlePreviousTrack,
     handleSkip,
     handleTogglePlayPause,
     isCustomizerOpen,
+    isFullscreenShowcase,
     isHostModalOpen,
     isStationsModalOpen,
     studioView,
+    toggleFullscreenShowcase,
     toggleLoop,
     toggleMute,
   ]);
@@ -4452,29 +4930,374 @@ export default function PopStudio() {
 
   // Sync resolved studio / album theme tokens onto CSS custom properties & data-ambient attribute
   useEffect(() => {
-    const rootEl = document.documentElement;
-    rootEl.dataset.ambient = effectivePalette.isDarkAmbient ? "dark" : "light";
-    const root = rootEl.style;
-    root.setProperty("--ps-canvas", effectivePalette.canvas);
-    root.setProperty("--ps-cloud-1", effectivePalette.cloud1);
-    root.setProperty("--ps-cloud-2", effectivePalette.cloud2);
-    root.setProperty("--ps-cloud-3", effectivePalette.cloud3);
-    root.setProperty("--ps-ink", effectivePalette.ink);
-    root.setProperty("--ps-muted", effectivePalette.muted);
-    root.setProperty("--ps-accent", effectivePalette.accent);
-    root.setProperty("--ps-accent-hover", effectivePalette.accentHover);
-    root.setProperty("--ps-accent-border", effectivePalette.accentBorder);
-    root.setProperty("--ps-accent-ink", effectivePalette.accentInk);
-    root.setProperty("--ps-accent-2", effectivePalette.accent2);
-    root.setProperty("--ps-accent-2-border", effectivePalette.accent2Border);
-    root.setProperty("--ps-accent-2-ink", effectivePalette.accent2Ink);
-    root.setProperty("--ps-border", effectivePalette.border);
-    root.setProperty("--ps-glow", effectivePalette.glow);
-    root.setProperty("--ps-shadow", effectivePalette.shadow);
-    root.setProperty("--ps-progress-from", effectivePalette.progressFrom);
-    root.setProperty("--ps-progress-via", effectivePalette.progressVia);
-    root.setProperty("--ps-progress-to", effectivePalette.progressTo);
+    const applyTokens = (rootEl: HTMLElement) => {
+      rootEl.dataset.ambient = effectivePalette.isDarkAmbient ? "dark" : "light";
+      const root = rootEl.style;
+      root.setProperty("--ps-canvas", effectivePalette.canvas);
+      root.setProperty("--ps-cloud-1", effectivePalette.cloud1);
+      root.setProperty("--ps-cloud-2", effectivePalette.cloud2);
+      root.setProperty("--ps-cloud-3", effectivePalette.cloud3);
+      root.setProperty("--ps-ink", effectivePalette.ink);
+      root.setProperty("--ps-muted", effectivePalette.muted);
+      root.setProperty("--ps-accent", effectivePalette.accent);
+      root.setProperty("--ps-accent-hover", effectivePalette.accentHover);
+      root.setProperty("--ps-accent-border", effectivePalette.accentBorder);
+      root.setProperty("--ps-accent-ink", effectivePalette.accentInk);
+      root.setProperty("--ps-accent-2", effectivePalette.accent2);
+      root.setProperty("--ps-accent-2-border", effectivePalette.accent2Border);
+      root.setProperty("--ps-accent-2-ink", effectivePalette.accent2Ink);
+      root.setProperty("--ps-border", effectivePalette.border);
+      root.setProperty("--ps-glow", effectivePalette.glow);
+      root.setProperty("--ps-shadow", effectivePalette.shadow);
+      root.setProperty("--ps-progress-from", effectivePalette.progressFrom);
+      root.setProperty("--ps-progress-via", effectivePalette.progressVia);
+      root.setProperty("--ps-progress-to", effectivePalette.progressTo);
+    };
+
+    applyTokens(document.documentElement);
+    if (pipWindowRef.current && !pipWindowRef.current.closed) {
+      applyTokens(pipWindowRef.current.document.documentElement);
+    }
   }, [effectivePalette]);
+
+  const currentDiscInfo = currentTrack
+    ? discInfoByTrackId[currentTrack.id] ?? null
+    : null;
+
+  const miniPlayerState: MiniBroadcastState = useMemo(() => {
+    const liveLine =
+      phase === "playing-break" && activeTurnIndex >= 0
+        ? turns[activeTurnIndex]?.text ?? null
+        : null;
+    const statusText = isFetchingAutoDj
+      ? "Auto-DJ is picking the next wave of tracks…"
+      : notice ?? statusLine;
+
+    return {
+      stationName: effectiveShowName,
+      stationFrequency: studioSettings.stationFrequency || "98.4 FM",
+      deckMode: studioSettings.deckMode,
+      vinylColorMode: studioSettings.vinylColorMode,
+      discArtUrl: currentDiscInfo?.discArtUrl ?? null,
+      vinylColorHex: currentDiscInfo?.vinylColorHex ?? null,
+      trackTitle: currentTrack?.title ?? effectiveShowName,
+      trackArtist: currentTrack?.artist ?? "Ready on deck",
+      trackAlbum: currentTrack?.album ?? "",
+      trackYear: currentTrack?.year ?? "",
+      trackArt: hasArt && currentTrack?.art ? currentTrack.art : null,
+      trackIndex: currentIndex,
+      totalTracks: tracks.length,
+      phase,
+      isPlaying,
+      isRecordSpinning,
+      currentTime,
+      duration,
+      activeHostSlot,
+      activeHostName,
+      liveLine,
+      statusText,
+      isOnAir: isOnAir || (phase === "playing-track" && isPlaying),
+      palette: {
+        canvas: effectivePalette.canvas,
+        ink: effectivePalette.ink,
+        muted: effectivePalette.muted,
+        accent: effectivePalette.accent,
+        accentInk: effectivePalette.accentInk,
+        accent2: effectivePalette.accent2,
+        border: effectivePalette.border,
+        glow: effectivePalette.glow,
+        progressFrom: effectivePalette.progressFrom,
+        progressTo: effectivePalette.progressTo,
+        isDarkAmbient: effectivePalette.isDarkAmbient,
+      },
+    };
+  }, [
+    effectiveShowName,
+    studioSettings.stationFrequency,
+    studioSettings.deckMode,
+    studioSettings.vinylColorMode,
+    currentDiscInfo?.discArtUrl,
+    currentDiscInfo?.vinylColorHex,
+    currentTrack,
+    hasArt,
+    currentIndex,
+    tracks.length,
+    phase,
+    isPlaying,
+    isRecordSpinning,
+    currentTime,
+    duration,
+    activeHostSlot,
+    activeHostName,
+    activeTurnIndex,
+    turns,
+    isFetchingAutoDj,
+    notice,
+    statusLine,
+    isOnAir,
+    effectivePalette,
+  ]);
+
+  const closeDetachedPlayer = useCallback((focusMain = false) => {
+    const pipWin = pipWindowRef.current;
+    pipWindowRef.current = null;
+    if (pipWin && !pipWin.closed) {
+      try {
+        pipWin.close();
+      } catch {
+        // Ignore close error
+      }
+    }
+    setPipContainer(null);
+
+    const bridge = (
+      window as Window & { popStudioDesktop?: PopStudioDesktopBridge }
+    ).popStudioDesktop?.miniPlayer;
+    if (bridge) {
+      void bridge.close(focusMain);
+    } else if (focusMain) {
+      try {
+        window.focus();
+      } catch {
+        // Ignore
+      }
+    }
+    setDetachMode("none");
+  }, []);
+
+  const handleMiniAction = useCallback(
+    (action: MiniBroadcastAction) => {
+      if (action === "toggle-play") {
+        void handleTogglePlayPause();
+        return;
+      }
+      if (action === "next") {
+        handleSkip();
+        return;
+      }
+      if (action === "prev") {
+        handlePreviousTrack();
+        return;
+      }
+      if (action === "cycle-deck") {
+        const order: PlayerDeckMode[] = ["vinyl", "cassette", "cd"];
+        const currentIdx = order.indexOf(studioSettingsRef.current.deckMode);
+        const nextMode = order[(currentIdx + 1) % order.length];
+        handleChangeDeckMode(nextMode);
+        return;
+      }
+      if (action === "dock") {
+        closeDetachedPlayer(true);
+        return;
+      }
+      if (action === "close") {
+        closeDetachedPlayer(false);
+      }
+    },
+    [
+      closeDetachedPlayer,
+      handleChangeDeckMode,
+      handlePreviousTrack,
+      handleSkip,
+      handleTogglePlayPause,
+    ],
+  );
+
+  const miniActionHandlerRef = useRef(handleMiniAction);
+  miniActionHandlerRef.current = handleMiniAction;
+
+  const handleToggleDetach = useCallback(async () => {
+    vinylSfx.playSoftSwitch();
+    if (detachMode !== "none") {
+      closeDetachedPlayer(true);
+      return;
+    }
+
+    const desktopMini = (
+      window as Window & { popStudioDesktop?: PopStudioDesktopBridge }
+    ).popStudioDesktop?.miniPlayer;
+
+    if (desktopMini) {
+      desktopMini.sendState(miniPlayerState);
+      const opened = await desktopMini.open();
+      if (opened) {
+        lastMiniIpcSentAtRef.current = Date.now();
+        setDetachMode("desktop");
+        return;
+      }
+    }
+
+    const docPip = (
+      window as unknown as {
+        documentPictureInPicture?: {
+          requestWindow?: (opts: {
+            width: number;
+            height: number;
+          }) => Promise<Window>;
+        };
+      }
+    ).documentPictureInPicture;
+
+    if (docPip?.requestWindow) {
+      try {
+        const pipWin = await docPip.requestWindow({
+          width: 420,
+          height: 188,
+        });
+        pipWin.document.title = `${effectiveShowName} · POP Studio`;
+        pipWin.document.body.style.margin = "0";
+        pipWin.document.body.style.overflow = "hidden";
+
+        // Copy stylesheets into the Picture-in-Picture document
+        for (const styleSheet of Array.from(document.styleSheets)) {
+          try {
+            const cssText = Array.from(styleSheet.cssRules)
+              .map((rule) => rule.cssText)
+              .join("\n");
+            const styleEl = pipWin.document.createElement("style");
+            styleEl.textContent = cssText;
+            pipWin.document.head.appendChild(styleEl);
+          } catch {
+            if (styleSheet.href) {
+              const linkEl = pipWin.document.createElement("link");
+              linkEl.rel = "stylesheet";
+              linkEl.href = styleSheet.href;
+              pipWin.document.head.appendChild(linkEl);
+            }
+          }
+        }
+
+        const pipRootEl = pipWin.document.documentElement;
+        pipRootEl.dataset.ambient = effectivePalette.isDarkAmbient
+          ? "dark"
+          : "light";
+        const rootStyle = pipRootEl.style;
+        rootStyle.setProperty("--ps-canvas", effectivePalette.canvas);
+        rootStyle.setProperty("--ps-ink", effectivePalette.ink);
+        rootStyle.setProperty("--ps-muted", effectivePalette.muted);
+        rootStyle.setProperty("--ps-accent", effectivePalette.accent);
+        rootStyle.setProperty("--ps-accent-ink", effectivePalette.accentInk);
+        rootStyle.setProperty("--ps-accent-2", effectivePalette.accent2);
+        rootStyle.setProperty("--ps-border", effectivePalette.border);
+        rootStyle.setProperty("--ps-glow", effectivePalette.glow);
+        rootStyle.setProperty(
+          "--ps-progress-from",
+          effectivePalette.progressFrom,
+        );
+        rootStyle.setProperty("--ps-progress-to", effectivePalette.progressTo);
+
+        pipWin.addEventListener("pagehide", () => {
+          pipWindowRef.current = null;
+          setPipContainer(null);
+          setDetachMode("none");
+        });
+
+        pipWindowRef.current = pipWin;
+        setPipContainer(pipWin.document.body);
+        setDetachMode("pip");
+        return;
+      } catch {
+        // Fall through to floating in-app mini deck if PiP is blocked (e.g. iframe)
+      }
+    }
+
+    setDetachMode("floating");
+    setNotice(
+      "Opened draggable mini deck (your browser blocked an external pop-out window here).",
+    );
+  }, [
+    closeDetachedPlayer,
+    detachMode,
+    effectivePalette,
+    effectiveShowName,
+    miniPlayerState,
+  ]);
+
+  // Listen to actions & close events coming back from the detached Electron mini window
+  useEffect(() => {
+    const desktopMini = (
+      window as Window & { popStudioDesktop?: PopStudioDesktopBridge }
+    ).popStudioDesktop?.miniPlayer;
+    if (!desktopMini) return;
+
+    const offAction = desktopMini.onAction((action) => {
+      miniActionHandlerRef.current(action);
+    });
+    const offClosed = desktopMini.onClosed(() => {
+      setDetachMode((prev) => (prev === "desktop" ? "none" : prev));
+    });
+
+    return () => {
+      offAction();
+      offClosed();
+    };
+  }, []);
+
+  // Push live state snapshots to the detached Electron mini window (throttled for progress ticks)
+  useEffect(() => {
+    if (detachMode !== "desktop") return;
+    const desktopMini = (
+      window as Window & { popStudioDesktop?: PopStudioDesktopBridge }
+    ).popStudioDesktop?.miniPlayer;
+    if (!desktopMini) return;
+
+    const signature = [
+      miniPlayerState.deckMode,
+      miniPlayerState.trackTitle,
+      miniPlayerState.trackArtist,
+      miniPlayerState.phase,
+      miniPlayerState.isPlaying,
+      miniPlayerState.isRecordSpinning,
+      miniPlayerState.activeHostName ?? "",
+      miniPlayerState.liveLine ?? "",
+      miniPlayerState.statusText,
+      miniPlayerState.palette.accent,
+      miniPlayerState.discArtUrl ?? "",
+    ].join("|");
+
+    const now = Date.now();
+    const signatureChanged = signature !== lastMiniSignatureRef.current;
+    const elapsed = now - lastMiniIpcSentAtRef.current;
+
+    if (signatureChanged || elapsed >= 380) {
+      lastMiniSignatureRef.current = signature;
+      lastMiniIpcSentAtRef.current = now;
+      desktopMini.sendState(miniPlayerState);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      lastMiniSignatureRef.current = signature;
+      lastMiniIpcSentAtRef.current = Date.now();
+      desktopMini.sendState(miniPlayerState);
+    }, Math.max(40, 380 - elapsed));
+
+    return () => window.clearTimeout(timer);
+  }, [detachMode, miniPlayerState]);
+
+  // Close detached window & fullscreen showcase cleanly if user leaves the Broadcast Booth or unmounts
+  useEffect(() => {
+    if (studioView !== "booth") {
+      if (detachMode !== "none") {
+        closeDetachedPlayer(false);
+      }
+      if (isFullscreenShowcase) {
+        void exitFullscreenShowcase();
+      }
+    }
+  }, [
+    studioView,
+    detachMode,
+    closeDetachedPlayer,
+    isFullscreenShowcase,
+    exitFullscreenShowcase,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      closeDetachedPlayer(false);
+    };
+  }, [closeDetachedPlayer]);
 
   return (
     <div className="min-h-screen bg-[var(--ps-canvas)] text-[var(--ps-ink)] theme-transition flex flex-col relative overflow-x-hidden">
@@ -4507,9 +5330,21 @@ export default function PopStudio() {
         <div className="absolute -bottom-48 -right-28 w-[580px] h-[580px] rounded-full bg-[var(--ps-cloud-2)] blur-3xl opacity-60 theme-transition" />
       </div>
 
+      {/* Background tab visibility watchdog: keeps audio/YouTube playing and syncs time when tab switches */}
+      <audio
+        ref={keepaliveAudioRef}
+        loop
+        playsInline
+        preload="auto"
+        aria-hidden="true"
+        className="sr-only"
+      />
+
       <audio
         ref={audioRef}
+        crossOrigin="anonymous"
         preload="auto"
+        playsInline
         onTimeUpdate={() => {
           const audio = audioRef.current;
           if (audio) setCurrentTime(audio.currentTime);
@@ -4525,6 +5360,37 @@ export default function PopStudio() {
           if (audio && Number.isFinite(audio.duration)) {
             setDuration(audio.duration);
           }
+        }}
+        onPause={() => {
+          const audio = audioRef.current;
+          if (
+            !audio ||
+            audio.ended ||
+            !intendedPlayingRef.current ||
+            isSkippingFadeRef.current
+          ) {
+            return;
+          }
+          const isActiveAudioPhase =
+            (phaseRef.current === "playing-track" &&
+              activeTrackEngineRef.current === "audio") ||
+            (phaseRef.current === "playing-break" && speechTurnIndex === null);
+          if (!isActiveAudioPhase) return;
+          if (audioRecoveryTimerRef.current !== null) {
+            window.clearTimeout(audioRecoveryTimerRef.current);
+          }
+          audioRecoveryTimerRef.current = window.setTimeout(() => {
+            audioRecoveryTimerRef.current = null;
+            const currentEl = audioRef.current;
+            if (
+              currentEl &&
+              currentEl.paused &&
+              !currentEl.ended &&
+              intendedPlayingRef.current
+            ) {
+              void currentEl.play().catch(() => {});
+            }
+          }, 150);
         }}
         onEnded={handleAudioEnded}
         onError={handleAudioError}
@@ -5717,7 +6583,7 @@ export default function PopStudio() {
               {/* Left Stage: Now Playing Hardware Deck */}
               <section
                 aria-label="Now playing"
-                className="lg:col-span-7 liquid-glass-surface rounded-[28px] p-5 sm:p-8 flex flex-col items-center justify-between text-center overflow-hidden"
+                className="lg:col-span-7 liquid-glass-surface rounded-[28px] p-5 sm:p-8 flex flex-col items-center justify-evenly gap-3 text-center overflow-hidden"
               >
                 {/* Deck Switcher & Interactive Deck Visual */}
                 <div className="w-full flex flex-col items-center">
@@ -5759,6 +6625,9 @@ export default function PopStudio() {
                     onSkip={handleSkip}
                     onJumpToTrack={handleJumpToTrack}
                     onSeek={handleSeek}
+                    isDetached={detachMode !== "none"}
+                    onToggleDetach={() => void handleToggleDetach()}
+                    onEnterFullscreen={() => void toggleFullscreenShowcase()}
                   />
                 </div>
 
@@ -6592,6 +7461,22 @@ export default function PopStudio() {
                       {isMuted ? "Muted" : "Mute"}
                     </span>
                   </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={isFullscreenShowcase}
+                    aria-label="Enter Full Screen mode (F)"
+                    title="Full Screen Showcase Mode (F)"
+                    onClick={() => void toggleFullscreenShowcase()}
+                    className={
+                      isFullscreenShowcase
+                        ? "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[var(--ps-accent)] text-[var(--ps-accent-ink)] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+                        : "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors"
+                    }
+                  >
+                    <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="hidden sm:inline">Full Screen</span>
+                  </button>
                 </>
               )}
             </div>
@@ -6632,6 +7517,79 @@ export default function PopStudio() {
         onShareStation={handleShareSavedStation}
         onShareCurrent={handleShareCurrentStation}
         onDeleteStation={handleDeleteSavedStation}
+      />
+
+      {detachMode === "pip" &&
+        pipContainer &&
+        createPortal(
+          <MiniBroadcastPlayer
+            state={miniPlayerState}
+            onAction={handleMiniAction}
+            variant="window"
+          />,
+          pipContainer,
+        )}
+
+      {detachMode === "floating" && (
+        <MiniBroadcastPlayer
+          state={miniPlayerState}
+          onAction={handleMiniAction}
+          variant="floating"
+        />
+      )}
+
+      <FullscreenShowcaseModal
+        open={studioView === "booth" && isFullscreenShowcase}
+        onExit={() => void exitFullscreenShowcase()}
+        isNativeFullscreen={isNativeFullscreen}
+        fullscreenBlockedByFrame={fullscreenBlockedByFrame}
+        onRequestMonitorFullscreen={() => void requestMonitorFullscreen()}
+        deckMode={studioSettings.deckMode}
+        onChangeDeckMode={handleChangeDeckMode}
+        vinylColorMode={studioSettings.vinylColorMode}
+        discInfo={currentDiscInfo}
+        currentTrack={currentTrack}
+        tracks={tracks}
+        currentIndex={currentIndex}
+        hasArt={hasArt}
+        failedArtIds={failedArtIds}
+        onArtError={(trackId) =>
+          setFailedArtIds((prev) => ({
+            ...prev,
+            [trackId]: true,
+          }))
+        }
+        palette={effectivePalette}
+        glowColor={glowColor}
+        isPlaying={isPlaying}
+        isRecordSpinning={isRecordSpinning}
+        isDiscPulledOut={isDiscPulledOut}
+        phase={phase}
+        stationName={effectiveShowName}
+        stationFrequency={studioSettings.stationFrequency}
+        stationTagline={studioSettings.stationTagline}
+        hosts={hosts}
+        hostFormat={studioSettings.hostFormat}
+        banterMode={banterMode}
+        autoDjEnabled={autoDjEnabled}
+        loopEnabled={loopEnabled}
+        activeHostSlot={activeHostSlot}
+        activeHostName={activeHostName}
+        turns={turns}
+        activeTurnIndex={activeTurnIndex}
+        currentTime={currentTime}
+        duration={duration}
+        progressPercent={progressPercent}
+        subtitleParts={subtitleParts}
+        statusLine={isFetchingAutoDj ? "Auto-DJ is picking the next wave of tracks…" : notice ?? statusLine}
+        isMuted={isMuted}
+        prefersReducedMotion={Boolean(prefersReducedMotion)}
+        onTogglePlayPause={() => void handleTogglePlayPause()}
+        onPreviousTrack={handlePreviousTrack}
+        onSkip={handleSkip}
+        onJumpToTrack={handleJumpToTrack}
+        onSeek={handleSeek}
+        onToggleMute={toggleMute}
       />
     </div>
   );

@@ -1,3 +1,5 @@
+import { computeBufferLoudnessGain, softLimitSample } from "./audioLeveling";
+
 function base64ToUint8Array(base64: string): Uint8Array {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -40,23 +42,19 @@ function encodeMonoOrStereoWav(buffer: AudioBuffer): Blob {
   view.setUint32(40, dataByteLength, true);
 
   const channels: Float32Array[] = [];
-  let peak = 0;
   for (let ch = 0; ch < numChannels; ch++) {
-    const data = buffer.getChannelData(ch);
-    channels.push(data);
-    for (let i = 0; i < numFrames; i++) {
-      const abs = Math.abs(data[i]);
-      if (abs > peak) peak = abs;
-    }
+    channels.push(buffer.getChannelData(ch));
   }
 
-  // Softly normalize vocal peaks to -0.8 dBFS so radio banter sits evenly with music
-  const normScale = peak > 0.02 ? Math.min(1.45, 0.91 / peak) : 1.0;
+  // Normalize by gated active speech RMS to broadcast target (-14.2 dBFS)
+  // so soft and energetic host voices match songs seamlessly, with soft-knee limiting.
+  const { gain: normScale } = computeBufferLoudnessGain(buffer, "voice");
 
   let offset = 44;
   for (let i = 0; i < numFrames; i++) {
     for (let ch = 0; ch < numChannels; ch++) {
-      const sample = Math.max(-1, Math.min(1, channels[ch][i] * normScale));
+      const amplified = channels[ch][i] * normScale;
+      const sample = Math.max(-1, Math.min(1, softLimitSample(amplified, 0.95, 0.8)));
       view.setInt16(
         offset,
         sample < 0 ? sample * 0x8000 : sample * 0x7fff,
@@ -71,8 +69,8 @@ function encodeMonoOrStereoWav(buffer: AudioBuffer): Blob {
 
 /**
  * Applies a fast, zero-latency-impact FM broadcast microphone mastering chain
- * (warmth EQ + vocal presence + gentle studio compressor) to synthesized speech,
- * returning a crisp WAV blob URL. Falls back safely to raw audio if unavailable.
+ * (warmth EQ + vocal presence + studio leveling compressor + active RMS normalization)
+ * to synthesized speech, returning a crisp WAV blob URL matching broadcast music loudness.
  */
 export async function masterVoiceAudioToBlobUrl(
   base64: string,
@@ -112,36 +110,36 @@ export async function masterVoiceAudioToBlobUrl(
     highPass.frequency.setValueAtTime(85, 0);
     highPass.Q.setValueAtTime(0.7, 0);
 
-    // 2. Close-mic studio booth chest warmth around 190Hz
+    // 2. Close-mic studio booth chest warmth around 185Hz
     const warmth = offlineCtx.createBiquadFilter();
     warmth.type = "peaking";
-    warmth.frequency.setValueAtTime(190, 0);
+    warmth.frequency.setValueAtTime(185, 0);
     warmth.Q.setValueAtTime(0.9, 0);
-    warmth.gain.setValueAtTime(2.2, 0);
+    warmth.gain.setValueAtTime(2.0, 0);
 
-    // 3. Vocal clarity & presence around 3.2kHz
+    // 3. Vocal clarity & intelligibility around 3.1kHz
     const presence = offlineCtx.createBiquadFilter();
     presence.type = "peaking";
-    presence.frequency.setValueAtTime(3200, 0);
+    presence.frequency.setValueAtTime(3100, 0);
     presence.Q.setValueAtTime(1.0, 0);
-    presence.gain.setValueAtTime(2.0, 0);
+    presence.gain.setValueAtTime(2.4, 0);
 
     // 4. Condenser mic air shimmer above 9.5kHz
     const air = offlineCtx.createBiquadFilter();
     air.type = "highshelf";
     air.frequency.setValueAtTime(9500, 0);
-    air.gain.setValueAtTime(1.6, 0);
+    air.gain.setValueAtTime(1.5, 0);
 
-    // 5. Gentle FM radio voice compressor that preserves expressive vocal swells
+    // 5. Studio vocal compressor to even out syllables and plosive spikes before RMS leveling
     const compressor = offlineCtx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-19, 0);
-    compressor.knee.setValueAtTime(10, 0);
-    compressor.ratio.setValueAtTime(2.3, 0);
-    compressor.attack.setValueAtTime(0.005, 0);
-    compressor.release.setValueAtTime(0.13, 0);
+    compressor.threshold.setValueAtTime(-21, 0);
+    compressor.knee.setValueAtTime(9, 0);
+    compressor.ratio.setValueAtTime(3.0, 0);
+    compressor.attack.setValueAtTime(0.004, 0);
+    compressor.release.setValueAtTime(0.12, 0);
 
     const makeup = offlineCtx.createGain();
-    makeup.gain.setValueAtTime(1.12, 0);
+    makeup.gain.setValueAtTime(1.22, 0);
 
     source.connect(highPass);
     highPass.connect(warmth);

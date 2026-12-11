@@ -825,6 +825,7 @@ export async function createPopStudioServer(
           if (err) reject(err);
           else resolve();
         });
+        server.closeAllConnections?.();
       }),
   };
 }

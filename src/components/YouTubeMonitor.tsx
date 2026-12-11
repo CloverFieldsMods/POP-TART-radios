@@ -4,7 +4,6 @@ import React, {
   useImperativeHandle,
   useRef,
 } from "react";
-import { Capacitor } from "@capacitor/core";
 
 interface YTPlayerInstance {
   loadVideoById: (videoId: string) => void;
@@ -68,13 +67,30 @@ function loadYouTubeIframeApi(): Promise<YTGlobal> {
   if (ytApiPromise) return ytApiPromise;
 
   ytApiPromise = new Promise<YTGlobal>((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (yt: YTGlobal) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(pollTimer);
+      window.clearTimeout(failTimer);
+      resolve(yt);
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(pollTimer);
+      window.clearTimeout(failTimer);
+      ytApiPromise = null;
+      reject(err);
+    };
+
     const existingPrev = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       existingPrev?.();
       if (window.YT?.Player) {
-        resolve(window.YT);
+        finishResolve(window.YT);
       } else {
-        reject(new Error("YouTube IFrame API initialized without Player."));
+        finishReject(new Error("YouTube IFrame API initialized without Player."));
       }
     };
 
@@ -87,17 +103,24 @@ function loadYouTubeIframeApi(): Promise<YTGlobal> {
       script.async = true;
       script.onerror = () => {
         script.remove();
-        ytApiPromise = null;
-        reject(new Error("Failed to load YouTube IFrame API."));
+        finishReject(new Error("Failed to load YouTube IFrame API."));
       };
       document.head.appendChild(script);
     }
 
-    window.setTimeout(() => {
+    const pollTimer = window.setTimeout(() => {
       if (window.YT?.Player) {
-        resolve(window.YT);
+        finishResolve(window.YT);
       }
     }, 3000);
+
+    const failTimer = window.setTimeout(() => {
+      if (window.YT?.Player) {
+        finishResolve(window.YT);
+      } else {
+        finishReject(new Error("Timed out loading YouTube IFrame API."));
+      }
+    }, 8000);
   });
 
   return ytApiPromise;
@@ -134,6 +157,7 @@ export interface YouTubePlayerHandle {
   loadAndPlay: (videoId: string, volume0To1: number) => void;
   loadDesktopWatch: (videoId: string, volume0To1: number) => boolean;
   canUseDesktopWatchFallback: () => boolean;
+  isDesktopWatch: () => boolean;
   play: () => void;
   pause: () => void;
   stop: () => void;
@@ -141,6 +165,7 @@ export interface YouTubePlayerHandle {
   setVolume: (volume0To1: number) => void;
   getCurrentTime: () => number;
   getDuration: () => number;
+  getPlayerState: () => number;
   isReady: () => boolean;
 }
 
@@ -178,6 +203,8 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
     const watchTimeRef = useRef(0);
     const watchDurationRef = useRef(0);
     const watchStateRef = useRef<"playing" | "paused" | null>(null);
+    const lastWatchVolumeRef = useRef<number>(-1);
+    const lastWatchVolumeAtRef = useRef<number>(0);
 
     const callbacksRef = useRef({
       onPlaying,
@@ -205,6 +232,11 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
 
     const armStartWatchdog = (player: YTPlayerInstance) => {
       clearWatchdog();
+      const isDesktop = Boolean(getDesktopWatchBridge());
+      const nudgeDelay = isDesktop ? 1400 : 2100;
+      const timeoutDelay = isDesktop ? 4500 : 7500;
+      const bufferingGraceDelay = isDesktop ? 3500 : 6000;
+
       nudgeTimerRef.current = window.setTimeout(() => {
         try {
           const state = player.getPlayerState();
@@ -215,7 +247,7 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
         } catch {
           // Ignore
         }
-      }, 2100);
+      }, nudgeDelay);
 
       watchdogTimerRef.current = window.setTimeout(() => {
         try {
@@ -231,27 +263,35 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
               } catch {
                 callbacksRef.current.onError?.(150);
               }
-            }, 6000);
+            }, bufferingGraceDelay);
             return;
           }
           if (state !== 1 && state !== 2) {
+            if (typeof document !== "undefined" && document.hidden) {
+              player.unMute();
+              player.playVideo();
+              watchdogTimerRef.current = window.setTimeout(() => {
+                try {
+                  const hiddenState = player.getPlayerState();
+                  if (hiddenState !== 1 && hiddenState !== 3) {
+                    callbacksRef.current.onError?.(150);
+                  }
+                } catch {
+                  callbacksRef.current.onError?.(150);
+                }
+              }, 3000);
+              return;
+            }
             callbacksRef.current.onError?.(150);
           }
         } catch {
           callbacksRef.current.onError?.(150);
         }
-      }, 7500);
+      }, timeoutDelay);
     };
 
     useEffect(() => {
       let disposed = false;
-      const isNative = (() => {
-        try {
-          return Capacitor.isNativePlatform();
-        } catch {
-          return false;
-        }
-      })();
 
       void loadYouTubeIframeApi()
         .then((YT) => {
@@ -266,7 +306,6 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
             enablejsapi: 1,
           };
           if (
-            !isNative &&
             window.location.origin.startsWith("http") &&
             window.location.hostname !== "127.0.0.1"
           ) {
@@ -338,6 +377,22 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
           });
 
           playerRef.current = player;
+          try {
+            const initialIframe =
+              player.getIframe?.() ?? hostRef.current?.querySelector("iframe");
+            if (initialIframe) {
+              initialIframe.setAttribute(
+                "allow",
+                "autoplay; encrypted-media; fullscreen; picture-in-picture",
+              );
+              initialIframe.setAttribute(
+                "referrerpolicy",
+                "strict-origin-when-cross-origin",
+              );
+            }
+          } catch {
+            // Ignore iframe attribute errors
+          }
         })
         .catch(() => {
           if (!disposed) {
@@ -404,6 +459,7 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
       ref,
       () => ({
         canUseDesktopWatchFallback: () => Boolean(getDesktopWatchBridge()),
+        isDesktopWatch: () => modeRef.current === "desktop-watch",
         loadDesktopWatch: (nextVideoId: string, volume0To1: number) => {
           const bridge = getDesktopWatchBridge();
           if (!bridge || !nextVideoId || !/^[A-Za-z0-9_-]{11}$/.test(nextVideoId)) {
@@ -422,6 +478,8 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
           watchDurationRef.current = 0;
           watchStateRef.current = null;
           const clampedVol = Math.max(0, Math.min(1, volume0To1));
+          lastWatchVolumeRef.current = clampedVol;
+          lastWatchVolumeAtRef.current = performance.now();
           void bridge.loadAndPlay(nextVideoId, clampedVol).then((ok) => {
             if (
               !ok &&
@@ -516,6 +574,12 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
         setVolume: (volume0To1: number) => {
           const clamped = Math.max(0, Math.min(1, volume0To1));
           if (modeRef.current === "desktop-watch") {
+            const now = performance.now();
+            const delta = Math.abs(clamped - lastWatchVolumeRef.current);
+            if (delta < 0.01 && clamped !== 0) return;
+            if (clamped !== 0 && now - lastWatchVolumeAtRef.current < 75) return;
+            lastWatchVolumeRef.current = clamped;
+            lastWatchVolumeAtRef.current = now;
             void getDesktopWatchBridge()?.setVolume(clamped);
             return;
           }
@@ -550,16 +614,30 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
             return 0;
           }
         },
+        getPlayerState: () => {
+          if (modeRef.current === "desktop-watch") {
+            if (watchStateRef.current === "playing") return 1;
+            if (watchStateRef.current === "paused") return 2;
+            return -1;
+          }
+          if (!readyRef.current || !playerRef.current) return -1;
+          try {
+            const s = playerRef.current.getPlayerState();
+            return typeof s === "number" ? s : -1;
+          } catch {
+            return -1;
+          }
+        },
         isReady: () => readyRef.current || Boolean(getDesktopWatchBridge()),
       }),
       [],
     );
 
-    // Keep a >=200x200 painted container in the viewport so browser/YouTube IFrame policies allow audio playback without displaying the video
+    // Keep a >=200x200 painted, non-zero-alpha container in the viewport so Chromium never culls the YouTube iframe
     return (
       <div
         aria-hidden="true"
-        className="fixed bottom-0 right-0 w-[240px] h-[200px] opacity-[0.001] pointer-events-none select-none overflow-hidden -z-10"
+        className="fixed bottom-0 right-0 w-[240px] h-[200px] opacity-[0.01] pointer-events-none select-none overflow-hidden z-0"
       >
         <div ref={hostRef} className="w-full h-full" />
       </div>

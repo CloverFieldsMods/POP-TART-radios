@@ -158,3 +158,85 @@ export interface SavedStation {
   hosts: HostDuo;
   settings: StudioSettings;
 }
+
+export type MiniBroadcastAction =
+  | "toggle-play"
+  | "next"
+  | "prev"
+  | "cycle-deck"
+  | "dock"
+  | "close";
+
+export interface MiniBroadcastPalette {
+  canvas: string;
+  ink: string;
+  muted: string;
+  accent: string;
+  accentInk: string;
+  accent2: string;
+  border: string;
+  glow: string;
+  progressFrom: string;
+  progressTo: string;
+  isDarkAmbient: boolean;
+}
+
+export interface MiniBroadcastState {
+  stationName: string;
+  stationFrequency: string;
+  deckMode: PlayerDeckMode;
+  vinylColorMode: VinylColorMode;
+  discArtUrl: string | null;
+  vinylColorHex: string | null;
+  trackTitle: string;
+  trackArtist: string;
+  trackAlbum: string;
+  trackYear: string;
+  trackArt: string | null;
+  trackIndex: number;
+  totalTracks: number;
+  phase: PlaybackPhase;
+  isPlaying: boolean;
+  isRecordSpinning: boolean;
+  currentTime: number;
+  duration: number;
+  activeHostSlot: "A" | "B" | null;
+  activeHostName: string | null;
+  liveLine: string | null;
+  statusText: string;
+  isOnAir: boolean;
+  palette: MiniBroadcastPalette;
+}
+
+export interface PopStudioDesktopBridge {
+  isDesktop: boolean;
+  platform: string;
+  openConfigFolder?: () => Promise<string>;
+  setFullScreen?: (enabled: boolean) => Promise<boolean>;
+  watchPlayer?: {
+    loadAndPlay: (videoId: string, volume: number) => Promise<boolean>;
+    play: () => Promise<void>;
+    pause: () => Promise<void>;
+    stop: () => Promise<void>;
+    seekTo: (seconds: number) => Promise<void>;
+    setVolume: (volume: number) => Promise<void>;
+    onEvent: (
+      listener: (event: {
+        videoId: string;
+        state: "playing" | "paused" | "ended" | "error";
+        currentTime: number;
+        duration: number;
+      }) => void,
+    ) => () => void;
+  };
+  miniPlayer?: {
+    open: () => Promise<boolean>;
+    close: (focusMain?: boolean) => Promise<void>;
+    sendState: (state: MiniBroadcastState) => void;
+    onState: (listener: (state: MiniBroadcastState) => void) => () => void;
+    sendAction: (action: MiniBroadcastAction) => void;
+    onAction: (listener: (action: MiniBroadcastAction) => void) => () => void;
+    onClosed: (listener: () => void) => () => void;
+  };
+}
+

@@ -3,6 +3,7 @@ import {
   DEFAULT_AMBIENT_PALETTE,
   type AlbumPalette,
 } from "../lib/albumPalette";
+import { getBroadcastAnalyserForAudio } from "../lib/audioLeveling";
 import type { EqualizerStyle, PlaybackPhase } from "../types";
 
 interface RetroEqualizerCanvasProps {
@@ -218,35 +219,50 @@ export default function RetroEqualizerCanvas({
       const peaks = peaksRef.current;
       const peakHold = peakHoldFramesRef.current;
 
-      // Read real FFT bins if attached to a same-origin blob stream and producing energy
+      // Read real FFT bins from the active BroadcastAudioBus analyser (covers previews, local files, and host breaks)
+      // or fallback captureStream analyser when available.
       let usedLiveFft = false;
+      const busAnalyser = getBroadcastAnalyserForAudio(audio);
       const capture = captureRef.current;
       const curSrc = audio?.currentSrc || audio?.src || "";
-      if (
-        playing &&
-        capture &&
-        curSrc.startsWith("blob:") &&
-        attachedSrcRef.current === curSrc
-      ) {
-        capture.analyser.getByteFrequencyData(capture.bins);
+      const activeAnalyser =
+        busAnalyser?.analyser ??
+        (capture && curSrc.startsWith("blob:") && attachedSrcRef.current === curSrc
+          ? capture.analyser
+          : null);
+      const activeContext =
+        busAnalyser?.context ??
+        (capture && curSrc.startsWith("blob:") && attachedSrcRef.current === curSrc
+          ? capture.context
+          : null);
+
+      if (playing && activeAnalyser && activeContext && curPhase !== "idle") {
+        if (activeContext.state === "suspended") {
+          void activeContext.resume().catch(() => {});
+        }
+        const bins =
+          capture && capture.bins.length === activeAnalyser.frequencyBinCount
+            ? capture.bins
+            : new Uint8Array(new ArrayBuffer(activeAnalyser.frequencyBinCount));
+        activeAnalyser.getByteFrequencyData(bins);
         let energySum = 0;
-        for (let i = 0; i < capture.bins.length; i++) {
-          energySum += capture.bins[i];
+        for (let i = 0; i < bins.length; i++) {
+          energySum += bins[i];
         }
         if (energySum > 12) {
           usedLiveFft = true;
           const vol = audio ? Math.max(0.05, audio.volume) : 1;
           for (let b = 0; b < BAND_COUNT; b++) {
             const binStart = Math.floor(
-              (b / BAND_COUNT) * (capture.bins.length * 0.72),
+              (b / BAND_COUNT) * (bins.length * 0.72),
             );
             const binEnd = Math.max(
               binStart + 1,
-              Math.floor(((b + 1) / BAND_COUNT) * (capture.bins.length * 0.72)),
+              Math.floor(((b + 1) / BAND_COUNT) * (bins.length * 0.72)),
             );
             let peakBin = 0;
             for (let k = binStart; k < binEnd; k++) {
-              if (capture.bins[k] > peakBin) peakBin = capture.bins[k];
+              if (bins[k] > peakBin) peakBin = bins[k];
             }
             const target = Math.min(1, (peakBin / 255) * (0.45 + 0.65 * vol));
             levels[b] =
@@ -535,8 +551,20 @@ export default function RetroEqualizerCanvas({
         }
       }
 
-      if (!reduced) {
+      let hasResidualActivity = playing || curPhase !== "idle";
+      if (!hasResidualActivity) {
+        for (let b = 0; b < BAND_COUNT; b++) {
+          if (levels[b] > 0.045 || peaks[b] > 0.045) {
+            hasResidualActivity = true;
+            break;
+          }
+        }
+      }
+
+      if (!reduced && hasResidualActivity) {
         rafId = requestAnimationFrame(drawFrame);
+      } else {
+        rafId = null;
       }
     };
 

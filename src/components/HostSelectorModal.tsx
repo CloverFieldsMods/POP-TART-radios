@@ -23,11 +23,6 @@ import {
 } from "../lib/hosts";
 import { previewHostVoiceSmart } from "../lib/apiClient";
 import { masterVoiceAudioToBlobUrl } from "../lib/voiceMastering";
-import {
-  speakNativeAndroidTurn,
-  stopNativeAndroidTts,
-  waitForNativeAndroidTtsReady,
-} from "../lib/nativeTts";
 import { vinylSfx } from "../lib/sfx";
 import type { HostDuo, HostFormat, HostVoiceName } from "../types";
 
@@ -72,7 +67,6 @@ export default function HostSelectorModal({
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
     }
-    stopNativeAndroidTts();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
@@ -152,32 +146,6 @@ export default function HostSelectorModal({
 
     const playBrowserFallback = async () => {
       if (previewRunRef.current !== runId) return;
-
-      const useNativeTts = await waitForNativeAndroidTtsReady();
-      if (previewRunRef.current !== runId) return;
-      if (useNativeTts) {
-        try {
-          const voiceOpt = getVoiceOption(host.voice);
-          setLoadingPreviewSlot(null);
-          setPreviewSlot(slot);
-          await speakNativeAndroidTurn({
-            text: sampleLine,
-            rate: Math.max(0.78, Math.min(1.32, voiceOpt.browserRate * speed)),
-            pitch: Math.max(0.74, Math.min(1.35, voiceOpt.browserPitch * pitch)),
-            gender: voiceOpt.gender,
-            slotIndex: slot,
-            maxWaitMs: 9000,
-          });
-        } catch {
-          // Ignore preview failure
-        } finally {
-          if (previewRunRef.current === runId) {
-            setPreviewSlot(null);
-            setLoadingPreviewSlot(null);
-          }
-        }
-        return;
-      }
 
       if (
         typeof window === "undefined" ||

@@ -90,7 +90,21 @@ async function bundleElectronProcess() {
     minify: false,
   });
 
-  console.log("Bundled dist-electron/main.cjs and dist-electron/preload.cjs");
+  await build({
+    entryPoints: [path.join(rootDir, "electron/watch-preload.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "cjs",
+    outfile: path.join(outDir, "watch-preload.cjs"),
+    external: ["electron"],
+    sourcemap: false,
+    minify: false,
+  });
+
+  console.log(
+    "Bundled dist-electron/main.cjs, dist-electron/preload.cjs, and dist-electron/watch-preload.cjs",
+  );
 }
 
 await generateDesktopIcons();

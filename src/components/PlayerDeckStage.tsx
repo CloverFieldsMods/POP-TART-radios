@@ -4,7 +4,9 @@ import {
   CassetteTape,
   Disc,
   Disc3,
+  Maximize2,
   Pause,
+  PictureInPicture2,
   Play,
   RotateCcw,
   SkipForward,
@@ -61,6 +63,13 @@ interface PlayerDeckStageProps {
   onSkip: () => void;
   onJumpToTrack: (index: number) => void;
   onSeek: (event: React.ChangeEvent<HTMLInputElement>) => void;
+  isDetached?: boolean;
+  onToggleDetach?: () => void;
+  variant?: "default" | "stage";
+  expanded?: boolean;
+  stageScale?: number;
+  stageHeightPx?: number;
+  onEnterFullscreen?: () => void;
 }
 
 function formatSec(seconds: number): string {
@@ -140,9 +149,15 @@ function resolveVinylAppearance(
     };
   }
 
+  const rawPressing = discInfo?.pressingFormat?.trim() || "";
+  const safeVinylPressing =
+    rawPressing && !/\b(cd|compact\s*disc|cassette|tape)\b/i.test(rawPressing)
+      ? rawPressing
+      : "33⅓ RPM Vinyl";
+
   return {
     baseColor: "#16121F",
-    label: discInfo?.pressingFormat || "33⅓ RPM Vinyl",
+    label: safeVinylPressing,
     isLight: false,
     isClear: false,
   };
@@ -191,7 +206,32 @@ export default function PlayerDeckStage({
   onSkip,
   onJumpToTrack,
   onSeek,
+  isDetached = false,
+  onToggleDetach,
+  variant = "default",
+  expanded = false,
+  stageScale,
+  stageHeightPx,
+  onEnterFullscreen,
 }: PlayerDeckStageProps) {
+  const isStage = variant === "stage";
+  const safeProgress = Number.isFinite(progressPercent)
+    ? Math.max(0, Math.min(100, progressPercent))
+    : 0;
+  const stageProgressAccent =
+    activeHostSlot === "A"
+      ? "#FBBF24"
+      : activeHostSlot === "B"
+        ? "#2DD4BF"
+        : palette.progressFrom || palette.accent || "#ECE6DC";
+  const vinylArcTheta = -Math.PI / 2 + (safeProgress / 100) * Math.PI;
+  const vinylArcDotX = (136 + 131 * Math.cos(vinylArcTheta)).toFixed(2);
+  const vinylArcDotY = (136 + 131 * Math.sin(vinylArcTheta)).toFixed(2);
+  const vinylTonearmDeg = isRecordSpinning
+    ? phase === "playing-track"
+      ? 7.5 + (safeProgress / 100) * 14
+      : 8.5
+    : -10;
   const [discArtFailed, setDiscArtFailed] = useState(false);
 
   useEffect(() => {
@@ -254,54 +294,120 @@ export default function PlayerDeckStage({
   return (
     <div className="w-full flex flex-col items-center">
       {/* Player Deck Look Switcher */}
-      <div className="w-full max-w-[440px] mb-5 flex flex-wrap items-center justify-between gap-2">
-        <div
-          role="radiogroup"
-          aria-label="Player deck look"
-          className="inline-flex items-center p-1 rounded-full obsidian-dock overflow-x-auto max-w-full"
-        >
-          {DECK_OPTIONS.map(({ id, label, Icon }) => {
-            const active = deckMode === id;
-            return (
+      {!isStage && (
+        <div className="w-full max-w-[440px] mb-5 flex flex-wrap items-center justify-between gap-2">
+          <div
+            role="radiogroup"
+            aria-label="Player deck look"
+            className="inline-flex items-center p-1 rounded-full obsidian-dock overflow-x-auto max-w-full"
+          >
+            {DECK_OPTIONS.map(({ id, label, Icon }) => {
+              const active = deckMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => onChangeDeckMode(id)}
+                  className={
+                    active
+                      ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white text-[#111318] shadow-sm text-xs font-semibold whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                      : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                  }
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden={true} />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5 min-w-0">
+            {deckMode === "vinyl" && (
+              <span className="text-[11px] font-medium text-[var(--ps-muted)] truncate max-w-[96px]">
+                {vinylAppearance.label}
+                {discInfo?.source === "discogs" ? " · Discogs" : ""}
+              </span>
+            )}
+            {deckMode === "cassette" && (
+              <span className="text-[11px] font-mono tabular-nums text-[var(--ps-muted)] truncate">
+                TYPE II · {activeTrackNum}/{totalTrackNum}
+              </span>
+            )}
+            {deckMode === "cd" && (
+              <span className="text-[11px] font-mono tabular-nums text-[var(--ps-muted)] truncate">
+                CD-DA · {activeTrackNum}/{totalTrackNum}
+              </span>
+            )}
+            {onToggleDetach && (
               <button
-                key={id}
                 type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => onChangeDeckMode(id)}
+                onClick={onToggleDetach}
+                aria-pressed={isDetached}
+                title={
+                  isDetached
+                    ? "Re-attach mini player back into POP Studio"
+                    : "Pop out floating mini deck so you can write in another window"
+                }
                 className={
-                  active
-                    ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white text-[#111318] shadow-sm text-xs font-semibold whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
-                    : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                  isDetached
+                    ? "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[var(--ps-accent)] text-[var(--ps-accent-ink)] text-xs font-semibold shadow-xs whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                    : "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full liquid-glass-control text-xs font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
                 }
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden={true} />
-                <span>{label}</span>
+                <PictureInPicture2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{isDetached ? "Detached" : "Detach"}</span>
               </button>
-            );
-          })}
+            )}
+            {onEnterFullscreen && (
+              <button
+                type="button"
+                onClick={onEnterFullscreen}
+                aria-label="Enter Full Screen mode (F)"
+                title="Full Screen Showcase Mode (F)"
+                className="w-8 h-8 rounded-full liquid-glass-control inline-flex items-center justify-center text-[var(--ps-ink)] shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+              >
+                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
-
-        {deckMode === "vinyl" && (
-          <span className="text-[11px] font-medium text-[var(--ps-muted)] truncate max-w-[160px]">
-            {vinylAppearance.label}
-            {discInfo?.source === "discogs" ? " · Discogs" : ""}
-          </span>
-        )}
-        {deckMode === "cassette" && (
-          <span className="text-[11px] font-mono tabular-nums text-[var(--ps-muted)]">
-            TYPE II · SIDE A · {activeTrackNum}/{totalTrackNum}
-          </span>
-        )}
-        {deckMode === "cd" && (
-          <span className="text-[11px] font-mono tabular-nums text-[var(--ps-muted)]">
-            CD-DA · {activeTrackNum}/{totalTrackNum}
-            {discInfo?.source ? ` · ${discInfo.source === "discogs" ? "Discogs" : "Archive"}` : ""}
-          </span>
-        )}
-      </div>
+      )}
 
       {/* Deck Stage Viewport */}
+      <div
+        className={
+          isStage
+            ? "w-full flex items-center justify-center overflow-visible transition-[height] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]"
+            : "w-full flex justify-center"
+        }
+        style={
+          isStage && typeof stageHeightPx === "number"
+            ? { height: `${stageHeightPx}px` }
+            : undefined
+        }
+      >
+        <div
+          className={
+            isStage
+              ? `w-full max-w-[440px] flex justify-center transform-gpu origin-center transition-transform duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                  typeof stageScale === "number"
+                    ? ""
+                    : expanded
+                      ? prefersReducedMotion
+                        ? "scale-[1.12] sm:scale-[1.30] lg:scale-[1.40] xl:scale-[1.48]"
+                        : "scale-[1.15] sm:scale-[1.36] lg:scale-[1.48] xl:scale-[1.62]"
+                      : "scale-[1.06] sm:scale-[1.24] lg:scale-[1.32] xl:scale-[1.40]"
+                }`
+              : "w-full flex justify-center"
+          }
+          style={
+            isStage && typeof stageScale === "number"
+              ? { transform: `scale(${stageScale})` }
+              : undefined
+          }
+        >
       <AnimatePresence mode="wait">
         {deckMode === "vinyl" && (
           <motion.div
@@ -310,7 +416,11 @@ export default function PlayerDeckStage({
             animate={{ opacity: 1, scale: 1 }}
             exit={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.98 }}
             transition={{ duration: 0.2 }}
-            className="relative w-full max-w-[430px] h-[248px] sm:h-[300px] mb-6 flex items-center justify-center"
+            className={
+              isStage
+                ? "relative w-full max-w-[430px] h-[248px] sm:h-[300px] flex items-center justify-center"
+                : "relative w-full max-w-[430px] h-[248px] sm:h-[300px] mb-6 flex items-center justify-center"
+            }
           >
             {/* Soft Album-Matched Ambient Aura Glow */}
             <motion.div
@@ -318,7 +428,13 @@ export default function PlayerDeckStage({
               className="absolute inset-4 rounded-full blur-3xl pointer-events-none"
               animate={{
                 backgroundColor: glowColor,
-                opacity: isPlaying ? 0.95 : 0.48,
+                opacity: isStage
+                  ? isPlaying
+                    ? 0.52
+                    : 0.28
+                  : isPlaying
+                    ? 0.95
+                    : 0.48,
                 scale: isRecordSpinning ? [1, 1.07, 1] : 1,
               }}
               transition={{
@@ -372,6 +488,68 @@ export default function PlayerDeckStage({
                 </div>
 
                 <div className="pointer-events-none absolute inset-0 rounded-full vinyl-specular-overlay" />
+
+                {isStage && (
+                  <svg
+                    viewBox="0 0 272 272"
+                    fill="none"
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-[9px] w-[calc(100%+18px)] h-[calc(100%+18px)] z-20"
+                  >
+                    <path
+                      d="M 136 5 A 131 131 0 0 1 136 267"
+                      stroke="rgba(255,255,255,0.11)"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                    />
+                    {[-Math.PI / 4, 0, Math.PI / 4].map((angle, idx) => {
+                      const x1 = (136 + 127.5 * Math.cos(angle)).toFixed(1);
+                      const y1 = (136 + 127.5 * Math.sin(angle)).toFixed(1);
+                      const x2 = (136 + 134.5 * Math.cos(angle)).toFixed(1);
+                      const y2 = (136 + 134.5 * Math.sin(angle)).toFixed(1);
+                      return (
+                        <line
+                          key={idx}
+                          x1={x1}
+                          y1={y1}
+                          x2={x2}
+                          y2={y2}
+                          stroke="rgba(255,255,255,0.22)"
+                          strokeWidth="1"
+                        />
+                      );
+                    })}
+                    <path
+                      d="M 136 5 A 131 131 0 0 1 136 267"
+                      pathLength={100}
+                      stroke={stageProgressAccent}
+                      strokeWidth="2.8"
+                      strokeLinecap="round"
+                      strokeDasharray={100}
+                      strokeDashoffset={100 - safeProgress}
+                      style={{
+                        transition: prefersReducedMotion ? "none" : "stroke-dashoffset 180ms linear",
+                        filter: `drop-shadow(0 0 6px ${stageProgressAccent})`,
+                      }}
+                    />
+                    <circle
+                      cx={vinylArcDotX}
+                      cy={vinylArcDotY}
+                      r="5.5"
+                      fill={stageProgressAccent}
+                      opacity={safeProgress > 0 ? 0.32 : 0}
+                    />
+                    <circle
+                      cx={vinylArcDotX}
+                      cy={vinylArcDotY}
+                      r="2.8"
+                      fill="#F8F5EE"
+                      stroke={stageProgressAccent}
+                      strokeWidth="1.5"
+                      opacity={safeProgress > 0 || isPlaying ? 1 : 0.45}
+                    />
+                  </svg>
+                )}
               </motion.div>
 
               {/* Realistic Brushed S-Curve Tonearm */}
@@ -380,7 +558,7 @@ export default function PlayerDeckStage({
                 className="hidden sm:block absolute -top-3 -right-7 w-28 h-48 pointer-events-none z-20"
                 style={{ transformOrigin: "82px 20px" }}
                 animate={{
-                  rotate: isRecordSpinning ? 9 : -10,
+                  rotate: vinylTonearmDeg,
                 }}
                 transition={{
                   type: "spring",
@@ -535,7 +713,11 @@ export default function PlayerDeckStage({
               animate={{ opacity: 1, scale: 1 }}
               exit={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.98 }}
               transition={{ duration: 0.2 }}
-              className="relative w-full max-w-[430px] h-[248px] sm:h-[300px] mb-6 flex items-center justify-center"
+              className={
+                isStage
+                  ? "relative w-full max-w-[430px] h-[248px] sm:h-[300px] flex items-center justify-center"
+                  : "relative w-full max-w-[430px] h-[248px] sm:h-[300px] mb-6 flex items-center justify-center"
+              }
             >
               {/* Ambient Album Glow Behind Cassette */}
               <motion.div
@@ -543,7 +725,13 @@ export default function PlayerDeckStage({
                 className="absolute inset-4 rounded-full blur-3xl pointer-events-none"
                 animate={{
                   backgroundColor: glowColor,
-                  opacity: isPlaying ? 0.92 : 0.45,
+                  opacity: isStage
+                    ? isPlaying
+                      ? 0.5
+                      : 0.26
+                    : isPlaying
+                      ? 0.92
+                      : 0.45,
                 }}
                 transition={{ duration: prefersReducedMotion ? 0 : 0.5 }}
               />
@@ -806,6 +994,22 @@ export default function PlayerDeckStage({
                       </div>
                     </div>
 
+                    {isStage && (
+                      <div
+                        aria-hidden="true"
+                        className="relative z-10 mx-7 mt-1.5 h-[2.5px] rounded-full bg-black/15 overflow-hidden"
+                      >
+                        <div
+                          className="h-full rounded-full transition-[width] duration-150"
+                          style={{
+                            width: `${safeProgress}%`,
+                            backgroundColor: stageProgressAccent,
+                            boxShadow: `0 0 8px ${stageProgressAccent}`,
+                          }}
+                        />
+                      </div>
+                    )}
+
                     {/* Dual Precision 6-Tooth Rotating Drive Hubs (positioned directly over SVG tape pancakes) */}
                     {[
                       { leftPct: "30.5%", label: "supply" },
@@ -871,7 +1075,11 @@ export default function PlayerDeckStage({
               animate={{ opacity: 1, scale: 1 }}
               exit={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.98 }}
               transition={{ duration: 0.2 }}
-              className="relative w-full max-w-[440px] h-[248px] sm:h-[300px] mb-6 flex items-center justify-center"
+              className={
+                isStage
+                  ? "relative w-full max-w-[440px] h-[248px] sm:h-[300px] flex items-center justify-center"
+                  : "relative w-full max-w-[440px] h-[248px] sm:h-[300px] mb-6 flex items-center justify-center"
+              }
             >
               {/* Soft Album-Matched Ambient Aura */}
               <motion.div
@@ -879,7 +1087,13 @@ export default function PlayerDeckStage({
                 className="absolute inset-5 rounded-full blur-3xl pointer-events-none"
                 animate={{
                   backgroundColor: glowColor,
-                  opacity: isPlaying ? 0.9 : 0.44,
+                  opacity: isStage
+                    ? isPlaying
+                      ? 0.5
+                      : 0.26
+                    : isPlaying
+                      ? 0.9
+                      : 0.44,
                 }}
                 transition={{ duration: prefersReducedMotion ? 0 : 0.5 }}
               />
@@ -912,10 +1126,45 @@ export default function PlayerDeckStage({
                       className="absolute inset-2.5 rounded-full border border-white/10 bg-[radial-gradient(circle_at_center,#1D202A_0%,#0E1016_72%,#08090D_100%)]"
                     />
 
+                    {isStage && (
+                      <svg
+                        viewBox="0 0 220 220"
+                        fill="none"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-1.5 w-[calc(100%-12px)] h-[calc(100%-12px)] z-20 -rotate-90"
+                      >
+                        <circle
+                          cx="110"
+                          cy="110"
+                          r="103"
+                          stroke="rgba(255,255,255,0.08)"
+                          strokeWidth="2.2"
+                        />
+                        <circle
+                          cx="110"
+                          cy="110"
+                          r="103"
+                          pathLength={100}
+                          stroke={stageProgressAccent}
+                          strokeWidth="2.6"
+                          strokeLinecap="round"
+                          strokeDasharray={100}
+                          strokeDashoffset={100 - safeProgress}
+                          style={{
+                            transition: prefersReducedMotion ? "none" : "stroke-dashoffset 180ms linear",
+                            filter: `drop-shadow(0 0 5px ${stageProgressAccent})`,
+                          }}
+                        />
+                      </svg>
+                    )}
+
                     {/* Exposed Optical Laser Pickup Sled & Glow */}
                     <div
                       aria-hidden="true"
-                      className="absolute bottom-7 right-5 w-14 h-2.5 rounded-full bg-[#242834] border border-white/15 rotate-[-38deg] flex items-center justify-start px-1.5 z-0"
+                      className="absolute bottom-7 right-5 w-14 h-2.5 rounded-full bg-[#242834] border border-white/15 flex items-center justify-start px-1.5 z-0 transition-transform duration-200"
+                      style={{
+                        transform: `rotate(-38deg) translateX(${((safeProgress / 100) * 7).toFixed(1)}px)`,
+                      }}
                     >
                       <span
                         className="w-2 h-2 rounded-full transition-all duration-300"
@@ -1132,6 +1381,8 @@ export default function PlayerDeckStage({
           );
         })()}
       </AnimatePresence>
+        </div>
+      </div>
     </div>
   );
 }

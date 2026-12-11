@@ -15,14 +15,9 @@
     "lint": "tsc --noEmit",
     "desktop:build": "npm run build && node scripts/build-desktop.mjs",
     "desktop:dev": "npm run desktop:build && electron .",
-    "build:exe": "npm run desktop:build && node scripts/package-exe.mjs",
-    "android:sync": "npx cap sync android",
-    "android:build": "node scripts/build-android-icons.mjs && npm run build && npx cap sync android"
+    "build:exe": "npm run desktop:build && node scripts/package-exe.mjs"
   },
   "dependencies": {
-    "@capacitor/android": "7.6.11",
-    "@capacitor/cli": "7.6.11",
-    "@capacitor/core": "7.6.11",
     "@google/genai": "^3.8.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
