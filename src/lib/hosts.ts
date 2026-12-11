@@ -18,7 +18,7 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
   {
     value: "Charon",
     gender: "male",
-    label: "Charon · Warm Deep (Male)",
+    label: "Andrew · Warm Studio (Male · US)",
     description: "Relaxed FM storyteller tone",
     browserPitch: 0.88,
     browserRate: 0.97,
@@ -63,7 +63,7 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
   {
     value: "Zephyr",
     gender: "female",
-    label: "Zephyr · Bright & Natural (Female)",
+    label: "Ava · Bright & Natural (Female · US)",
     description: "Easygoing, upbeat studio banter",
     browserPitch: 1.07,
     browserRate: 1.0,
@@ -106,7 +106,7 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
   {
     value: "Puck",
     gender: "male",
-    label: "Puck · Energetic & Playful (Male)",
+    label: "Brian · Energetic & Playful (Male · US)",
     description: "Quick-witted, lively host energy",
     browserPitch: 0.98,
     browserRate: 1.03,
@@ -150,7 +150,7 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
   {
     value: "Kore",
     gender: "female",
-    label: "Kore · Smooth & Expressive (Female)",
+    label: "Emma · Smooth & Expressive (Female · US)",
     description: "Velvet late-night radio warmth",
     browserPitch: 1.03,
     browserRate: 0.96,
@@ -196,7 +196,7 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
   {
     value: "Fenrir",
     gender: "male",
-    label: "Fenrir · Rich Baritone (Male)",
+    label: "Guy · Rich Baritone (Male · US)",
     description: "Grounded, vinyl-historian cadence",
     browserPitch: 0.83,
     browserRate: 0.94,
@@ -236,6 +236,111 @@ export const HOST_VOICE_OPTIONS: HostVoiceOption[] = [
       "google uk english female",
       "female",
     ],
+  },
+  {
+    value: "Aria",
+    gender: "female",
+    label: "Aria · Crisp & Witty (Female · US)",
+    description: "Dynamic, expressive studio spark",
+    browserPitch: 1.06,
+    browserRate: 1.01,
+    neuralVoices: [
+      { voice: "en-US-AriaNeural", lang: "en-US" },
+      { voice: "en-US-AvaMultilingualNeural", lang: "en-US" },
+      { voice: "en-US-JennyNeural", lang: "en-US" },
+    ],
+    preferredKeywords: ["aria", "ava", "jenny", "emma", "female"],
+    excludedKeywords: ["andrew", "brian", "guy", "ryan", "male"],
+  },
+  {
+    value: "Jenny",
+    gender: "female",
+    label: "Jenny · Upbeat Morning Host (Female · US)",
+    description: "Warm, sunny conversational flow",
+    browserPitch: 1.08,
+    browserRate: 1.02,
+    neuralVoices: [
+      { voice: "en-US-JennyNeural", lang: "en-US" },
+      { voice: "en-US-MichelleNeural", lang: "en-US" },
+      { voice: "en-US-AvaMultilingualNeural", lang: "en-US" },
+    ],
+    preferredKeywords: ["jenny", "michelle", "ava", "samantha", "female"],
+    excludedKeywords: ["andrew", "brian", "guy", "ryan", "male"],
+  },
+  {
+    value: "Steffan",
+    gender: "male",
+    label: "Steffan · Indie Night Host (Male · US)",
+    description: "Smooth, modern late-night delivery",
+    browserPitch: 0.92,
+    browserRate: 0.98,
+    neuralVoices: [
+      { voice: "en-US-SteffanNeural", lang: "en-US" },
+      { voice: "en-US-ChristopherNeural", lang: "en-US" },
+      { voice: "en-US-AndrewMultilingualNeural", lang: "en-US" },
+    ],
+    preferredKeywords: ["steffan", "christopher", "eric", "andrew", "male"],
+    excludedKeywords: ["aria", "jenny", "ava", "emma", "female"],
+  },
+  {
+    value: "Sonia",
+    gender: "female",
+    label: "Sonia · Polished British FM (Female · UK)",
+    description: "Crisp London booth sophistication",
+    browserPitch: 1.04,
+    browserRate: 0.99,
+    neuralVoices: [
+      { voice: "en-GB-SoniaNeural", lang: "en-GB" },
+      { voice: "en-GB-LibbyNeural", lang: "en-GB" },
+      { voice: "en-US-EmmaMultilingualNeural", lang: "en-US" },
+    ],
+    preferredKeywords: ["sonia", "libby", "google uk english female", "female"],
+    excludedKeywords: ["ryan", "thomas", "george", "google uk english male", "male"],
+  },
+  {
+    value: "Ryan",
+    gender: "male",
+    label: "Ryan · Charismatic British (Male · UK)",
+    description: "Sharp UK music-nerd banter",
+    browserPitch: 0.95,
+    browserRate: 1.01,
+    neuralVoices: [
+      { voice: "en-GB-RyanNeural", lang: "en-GB" },
+      { voice: "en-GB-ThomasNeural", lang: "en-GB" },
+      { voice: "en-US-BrianMultilingualNeural", lang: "en-US" },
+    ],
+    preferredKeywords: ["ryan", "thomas", "daniel", "oliver", "google uk english male", "male"],
+    excludedKeywords: ["sonia", "libby", "google uk english female", "female"],
+  },
+  {
+    value: "Natasha",
+    gender: "female",
+    label: "Natasha · Sunny Australian (Female · AU)",
+    description: "Breezy, candid coastal radio",
+    browserPitch: 1.05,
+    browserRate: 1.0,
+    neuralVoices: [
+      { voice: "en-AU-NatashaNeural", lang: "en-AU" },
+      { voice: "en-CA-ClaraNeural", lang: "en-CA" },
+      { voice: "en-US-AvaMultilingualNeural", lang: "en-US" },
+    ],
+    preferredKeywords: ["natasha", "karen", "clara", "female"],
+    excludedKeywords: ["william", "liam", "andrew", "male"],
+  },
+  {
+    value: "William",
+    gender: "male",
+    label: "William · Laid-back Aussie (Male · AU)",
+    description: "Easygoing Melbourne crate digger",
+    browserPitch: 0.9,
+    browserRate: 0.98,
+    neuralVoices: [
+      { voice: "en-AU-WilliamNeural", lang: "en-AU" },
+      { voice: "en-CA-LiamNeural", lang: "en-CA" },
+      { voice: "en-US-AndrewMultilingualNeural", lang: "en-US" },
+    ],
+    preferredKeywords: ["william", "liam", "george", "daniel", "male"],
+    excludedKeywords: ["natasha", "karen", "clara", "female"],
   },
 ];
 
@@ -283,7 +388,7 @@ export const HOST_DUO_PRESETS: HostDuoPreset[] = [
         name: "Leo",
         persona:
           "Velvet-voiced raconteur who collects obscure session folklore, tour-bus myths, and 2am diner memories—unhurried cadence, sly smirk, always finds the human thread between songs.",
-        voice: "Charon",
+        voice: "Steffan",
       },
     ],
   },
@@ -296,7 +401,7 @@ export const HOST_DUO_PRESETS: HostDuoPreset[] = [
         name: "Zoe",
         persona:
           "Unfiltered, whip-smart pop obsessive with hyper-specific observations, iconic lyric callouts, and infectious laughs—teases Kai mercilessly about his guilty-pleasure playlists.",
-        voice: "Zephyr",
+        voice: "Aria",
       },
       {
         name: "Kai",
@@ -321,7 +426,7 @@ export const HOST_DUO_PRESETS: HostDuoPreset[] = [
         name: "Priya",
         persona:
           "Brilliant cultural critic and storyteller who connects musical revolutions, artist rivalries, and turning points with effortless wit, sharp phrasing, and warm bursts of laughter.",
-        voice: "Kore",
+        voice: "Sonia",
       },
     ],
   },
@@ -334,13 +439,13 @@ export const HOST_DUO_PRESETS: HostDuoPreset[] = [
         name: "Cleo",
         persona:
           "Dramatic, hilariously candid storyteller who turns every song into a relatable life confession, laughs easily, and drops unexpectedly sharp cultural takes.",
-        voice: "Zephyr",
+        voice: "Jenny",
       },
       {
         name: "Jude",
         persona:
           "Deadpan sidekick with impeccable comedic timing, weird music-history fun facts, and playful skepticism—plays straight man to Cleo until he finally cracks up.",
-        voice: "Puck",
+        voice: "Ryan",
       },
     ],
   },
@@ -353,13 +458,13 @@ export const HOST_DUO_PRESETS: HostDuoPreset[] = [
         name: "Nora",
         persona:
           "World-traveling tastemaker who weaves vivid festival memories, backstage tales, and cross-genre connections with effortless warmth and a sly sense of humor.",
-        voice: "Kore",
+        voice: "Natasha",
       },
       {
         name: "Mateo",
         persona:
           "Curious rhythm hunter and percussion nerd who geeks out on basslines, unexpected collaborations, and rhythmic surprises, always bringing upbeat charm and easy laughs.",
-        voice: "Charon",
+        voice: "William",
       },
     ],
   },
@@ -371,6 +476,13 @@ const VALID_VOICES = new Set<HostVoiceName>([
   "Puck",
   "Kore",
   "Fenrir",
+  "Aria",
+  "Jenny",
+  "Steffan",
+  "Sonia",
+  "Ryan",
+  "Natasha",
+  "William",
 ]);
 
 function sanitizeSingleHost(

@@ -22,6 +22,7 @@ import {
   sanitizeHostDuo,
 } from "../lib/hosts";
 import { previewHostVoiceSmart } from "../lib/apiClient";
+import { masterVoiceAudioToBlobUrl } from "../lib/voiceMastering";
 import {
   speakNativeAndroidTurn,
   stopNativeAndroidTts,
@@ -37,16 +38,6 @@ interface HostSelectorModalProps {
   stationName?: string;
   onClose: () => void;
   onApply: (nextHosts: HostDuo, nextFormat: HostFormat) => void;
-}
-
-function base64ToBlobUrl(base64: string, mimeType: string): string {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  const blob = new Blob([bytes], { type: mimeType || "audio/wav" });
-  return URL.createObjectURL(blob);
 }
 
 export default function HostSelectorModal({
@@ -270,11 +261,18 @@ export default function HostSelectorModal({
         return;
       }
 
-      const blobUrl = base64ToBlobUrl(data.audio, data.mimeType || "audio/wav");
+      const blobUrl = await masterVoiceAudioToBlobUrl(
+        data.audio,
+        data.mimeType || "audio/mpeg",
+      );
+      if (previewRunRef.current !== runId) {
+        URL.revokeObjectURL(blobUrl);
+        return;
+      }
       previewUrlRef.current = blobUrl;
       const audio = new Audio(blobUrl);
       previewAudioRef.current = audio;
-      audio.playbackRate = Math.max(0.85, Math.min(1.2, speed));
+      audio.playbackRate = 1;
       audio.onended = () => {
         if (previewRunRef.current === runId) {
           stopPreview();
@@ -352,7 +350,7 @@ export default function HostSelectorModal({
                   Choose your radio hosts
                 </h2>
                 <p className="mt-1 text-xs sm:text-sm text-[var(--ps-muted)]">
-                  Switch between Duo or Solo DJ mode, preview voices, and tune speed, pitch, and vibe.
+                  Switch between Duo or Solo DJ mode, preview 12 unlimited free HD neural voices, and tune speed, pitch, and vibe.
                 </p>
               </div>
 
@@ -584,9 +582,9 @@ export default function HostSelectorModal({
                         </select>
                         <p className="mt-1 text-[11px] text-[var(--ps-muted)]">
                           {getVoiceOption(host.voice).gender === "male"
-                            ? "Male voice profile"
-                            : "Female voice profile"}{" "}
-                          · {getVoiceOption(host.voice).description}
+                            ? "Male HD voice"
+                            : "Female HD voice"}{" "}
+                          · {getVoiceOption(host.voice).description} · Free &amp; unlimited
                         </p>
                       </div>
 

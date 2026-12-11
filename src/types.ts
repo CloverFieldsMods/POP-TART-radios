@@ -20,7 +20,19 @@ export interface PlaylistResponse {
   sourceNote?: string;
 }
 
-export type HostVoiceName = "Charon" | "Zephyr" | "Puck" | "Kore" | "Fenrir";
+export type HostVoiceName =
+  | "Charon"
+  | "Zephyr"
+  | "Puck"
+  | "Kore"
+  | "Fenrir"
+  | "Aria"
+  | "Jenny"
+  | "Steffan"
+  | "Sonia"
+  | "Ryan"
+  | "Natasha"
+  | "William";
 
 export interface HostPersona {
   name: string;

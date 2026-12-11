@@ -585,11 +585,8 @@ export async function createPopStudioServer(
         breakCache.set(cacheKey, payload);
         res.json(payload);
       } catch (ttsErr) {
-        const status = (ttsErr as { status?: number })?.status;
-        const isQuota = status === 429;
-        const ttsError = isQuota
-          ? "Studio Gemini TTS daily/minute free-tier limit reached. Using local voices."
-          : ttsErr instanceof Error
+        const ttsError =
+          ttsErr instanceof Error
             ? ttsErr.message
             : "Studio voice synthesis unavailable.";
 
@@ -600,7 +597,7 @@ export async function createPopStudioServer(
           kind: script.kind,
           deepDive: script.deepDive,
           sources: script.sources,
-          ttsQuotaExceeded: isQuota,
+          ttsQuotaExceeded: false,
           ttsError,
         } satisfies BreakResponse);
       }

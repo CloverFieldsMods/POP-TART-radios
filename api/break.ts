@@ -176,11 +176,8 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
       breakCache.set(cacheKey, payload);
       sendJson(res, 200, payload);
     } catch (ttsErr) {
-      const status = (ttsErr as { status?: number })?.status;
-      const isQuota = status === 429;
-      const ttsError = isQuota
-        ? "Studio Gemini TTS daily/minute free-tier limit reached. Using browser voices — upgrade your API key in Settings > Secrets for higher studio voice quota."
-        : ttsErr instanceof Error
+      const ttsError =
+        ttsErr instanceof Error
           ? ttsErr.message
           : "Studio voice synthesis unavailable.";
 
@@ -191,7 +188,7 @@ export default async function handler(req: JsonRequest, res: ServerResponse) {
         kind: script.kind,
         deepDive: script.deepDive,
         sources: script.sources,
-        ttsQuotaExceeded: isQuota,
+        ttsQuotaExceeded: false,
         ttsError,
       } satisfies BreakResponse);
     }

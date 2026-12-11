@@ -85,6 +85,7 @@ import {
   lookupYoutubeMatchSmart,
   searchSongsSmart,
 } from "../lib/apiClient";
+import { masterVoiceAudioToBlobUrl } from "../lib/voiceMastering";
 import popStudioVinylLogoImg from "../assets/images/pop_studio_vinyl_logo_1796832504922.jpg";
 import showcaseCassetteDeckImg from "../assets/images/showcase_cassette_deck_1796914406447.jpg";
 import showcaseVinylBoothImg from "../assets/images/showcase_vinyl_booth_1796914408123.jpg";
@@ -280,16 +281,6 @@ function getActiveTurnIndex(
   return turns.length - 1;
 }
 
-function base64ToAudioUrl(base64: string, mimeType: string): string {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  const blob = new Blob([bytes], { type: mimeType || "audio/wav" });
-  return URL.createObjectURL(blob);
-}
-
 function canPlayTrack(
   track: Track | null | undefined,
   useYoutube: boolean,
@@ -364,7 +355,7 @@ function getHostSignature(
     | "stationTagline"
   >,
 ): string {
-  const base = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].persona}`;
+  const base = `${hosts[0].name}:${hosts[0].voice}:${hosts[0].speed ?? 1}:${hosts[0].pitch ?? 1}:${hosts[0].persona}+${hosts[1].name}:${hosts[1].voice}:${hosts[1].speed ?? 1}:${hosts[1].pitch ?? 1}:${hosts[1].persona}`;
   if (!settings) return base;
   return `${base}|${settings.hostFormat}|${settings.banterLength}|${settings.customVibePrompt}|${settings.stationFrequency}|${settings.stationTagline}`;
 }
@@ -1146,7 +1137,7 @@ export default function PopStudio() {
 
           let audioUrl: string | null = null;
           if (data.audio && data.mimeType) {
-            audioUrl = base64ToAudioUrl(data.audio, data.mimeType);
+            audioUrl = await masterVoiceAudioToBlobUrl(data.audio, data.mimeType);
             objectUrlsRef.current.push(audioUrl);
           }
 
@@ -2327,18 +2318,18 @@ export default function PopStudio() {
           if (breakData.audioUrl && audioRef.current) {
             const activeDuo = hostsRef.current;
             const isSolo = studioSettingsRef.current.hostFormat === "solo";
-            const breakSpeed = isSolo
-              ? activeDuo[0].speed ?? 1.0
-              : ((activeDuo[0].speed ?? 1.0) + (activeDuo[1].speed ?? 1.0)) / 2;
-            const appliedBreakSpeed = Math.max(0.85, Math.min(1.2, breakSpeed));
             setSpeechTurnIndex(null);
+            audioRef.current.pause();
             audioRef.current.volume = studioSettingsRef.current.voiceVolume;
-            audioRef.current.playbackRate = appliedBreakSpeed;
+            audioRef.current.playbackRate = 1;
             audioRef.current.src = breakData.audioUrl;
             audioRef.current.load();
 
             try {
               await audioRef.current.play();
+              if (sessionIdRef.current !== activeSession) {
+                return;
+              }
               const hostTitle = isSolo
                 ? activeDuo[0].name
                 : `${activeDuo[0].name} & ${activeDuo[1].name}`;
@@ -2349,12 +2340,15 @@ export default function PopStudio() {
                     ? `Show Intro · ${hostTitle}`
                     : `${hostTitle} · ${nextTrack.title}`,
                 audioUrl: breakData.audioUrl,
-                playbackRate: appliedBreakSpeed,
+                playbackRate: 1,
               });
               setIsPlaying(true);
               isPlayingRef.current = true;
               return;
             } catch (playErr) {
+              if (sessionIdRef.current !== activeSession || phaseRef.current !== "playing-break") {
+                return;
+              }
               const errName = playErr instanceof Error ? playErr.name : "";
               if (errName === "NotAllowedError") {
                 setTtsNotice("Browser paused autoplay — click Play to hear host audio.");
@@ -2494,18 +2488,18 @@ export default function PopStudio() {
         if (outroData.audioUrl && audioRef.current) {
           const activeDuo = hostsRef.current;
           const isSolo = studioSettingsRef.current.hostFormat === "solo";
-          const breakSpeed = isSolo
-            ? activeDuo[0].speed ?? 1.0
-            : ((activeDuo[0].speed ?? 1.0) + (activeDuo[1].speed ?? 1.0)) / 2;
-          const appliedOutroSpeed = Math.max(0.85, Math.min(1.2, breakSpeed));
           setSpeechTurnIndex(null);
+          audioRef.current.pause();
           audioRef.current.volume = studioSettingsRef.current.voiceVolume;
-          audioRef.current.playbackRate = appliedOutroSpeed;
+          audioRef.current.playbackRate = 1;
           audioRef.current.src = outroData.audioUrl;
           audioRef.current.load();
 
           try {
             await audioRef.current.play();
+            if (sessionIdRef.current !== sessionId) {
+              return;
+            }
             const hostTitle = isSolo
               ? activeDuo[0].name
               : `${activeDuo[0].name} & ${activeDuo[1].name}`;
@@ -2513,12 +2507,15 @@ export default function PopStudio() {
               kind: "break",
               label: `Show Outro · ${hostTitle}`,
               audioUrl: outroData.audioUrl,
-              playbackRate: appliedOutroSpeed,
+              playbackRate: 1,
             });
             setIsPlaying(true);
             isPlayingRef.current = true;
             return;
           } catch {
+            if (sessionIdRef.current !== sessionId || phaseRef.current !== "playing-break") {
+              return;
+            }
             // Fall back cleanly to browser voices
           }
         }

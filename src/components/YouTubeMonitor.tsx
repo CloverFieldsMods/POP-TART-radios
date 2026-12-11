@@ -3,10 +3,8 @@ import React, {
   useEffect,
   useImperativeHandle,
   useRef,
-  useState,
 } from "react";
 import { Capacitor } from "@capacitor/core";
-import { ExternalLink, Youtube } from "lucide-react";
 
 interface YTPlayerInstance {
   loadVideoById: (videoId: string) => void;
@@ -130,10 +128,6 @@ interface YouTubeMonitorProps {
 const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
   function YouTubeMonitor(
     {
-      active,
-      videoId,
-      trackTitle,
-      trackArtist,
       onPlaying,
       onPaused,
       onEnded,
@@ -149,7 +143,6 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
     );
     const nudgeTimerRef = useRef<number | null>(null);
     const watchdogTimerRef = useRef<number | null>(null);
-    const [apiError, setApiError] = useState(false);
 
     const callbacksRef = useRef({
       onPlaying,
@@ -251,6 +244,8 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
                       "referrerpolicy",
                       "strict-origin-when-cross-origin",
                     );
+                    iframe.setAttribute("tabindex", "-1");
+                    iframe.setAttribute("aria-hidden", "true");
                   }
                 } catch {
                   // Ignore iframe attribute errors
@@ -293,7 +288,6 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
         })
         .catch(() => {
           if (!disposed) {
-            setApiError(true);
             callbacksRef.current.onError?.(5);
           }
         });
@@ -397,61 +391,14 @@ const YouTubeMonitor = forwardRef<YouTubePlayerHandle, YouTubeMonitorProps>(
       [],
     );
 
+    // Keep a >=200x200 painted container in the viewport so browser/YouTube IFrame policies allow audio playback without displaying the video
     return (
-      <section
-        aria-label="YouTube full-song feed"
-        className="border-t border-[var(--ps-border)] p-4 sm:p-5 bg-black/[0.02] dark:bg-white/[0.02]"
+      <div
+        aria-hidden="true"
+        className="fixed bottom-0 right-0 w-[240px] h-[200px] opacity-[0.001] pointer-events-none select-none overflow-hidden -z-10"
       >
-        <div className="flex items-center justify-between gap-3 mb-2.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <Youtube className="w-4 h-4 text-[#FF0000] shrink-0" aria-hidden="true" />
-            <span className="font-display text-xs sm:text-sm font-semibold text-[var(--ps-ink)] truncate">
-              {active && trackTitle
-                ? `Full Track · ${trackTitle}`
-                : "YouTube Full-Track Feed"}
-            </span>
-          </div>
-
-          {videoId && (
-            <a
-              href={`https://www.youtube.com/watch?v=${videoId}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-            >
-              <span>Open</span>
-              <ExternalLink className="w-3 h-3" aria-hidden="true" />
-            </a>
-          )}
-        </div>
-
-        {/* Keep >=200px height so browser/YouTube IFrame policies never block playback */}
-        <div className="relative w-full min-h-[205px] aspect-video rounded-xl overflow-hidden border border-[var(--ps-border)] bg-[#0E0E11]">
-          <div ref={hostRef} className="w-full h-full" />
-
-          {!active && (
-            <div className="absolute inset-0 bg-[#101014]/92 flex flex-col items-center justify-center px-4 text-center pointer-events-none">
-              <Youtube className="w-7 h-7 text-white/35 mb-2" aria-hidden="true" />
-              <p className="text-xs font-medium text-white/80">
-                {trackArtist && trackTitle
-                  ? `Cued for ${trackArtist} — ${trackTitle}`
-                  : "Standby for next full-length track"}
-              </p>
-              <p className="mt-1 text-[11px] text-white/45">
-                Audio plays directly through the YouTube player during tracks
-              </p>
-            </div>
-          )}
-
-          {apiError && (
-            <div className="absolute inset-0 bg-[#101014]/95 flex items-center justify-center px-4 text-center">
-              <p className="text-xs text-white/75">
-                YouTube player could not load in this browser context. Falling back to 30s audio previews.
-              </p>
-            </div>
-          )}
-        </div>
-      </section>
+        <div ref={hostRef} className="w-full h-full" />
+      </div>
     );
   },
 );

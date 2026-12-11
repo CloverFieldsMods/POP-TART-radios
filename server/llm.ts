@@ -97,10 +97,11 @@ function buildSystemPrompt(
 
   const craftRules = `
 Craft, Humor & Storytelling Rules:
-- Sound 100% unscripted and alive: use contractions ("we're", "didn't", "that's", "you're"), interruptions ("—"), varied turn lengths (mix a quick 3-5 word reaction like "Wait, hold on—seriously?" with a vivid 20-word story), and genuine conversational momentum.
-- Personality contrast is everything: lean HARD into each host's specific persona, blind spots, teasing dynamic, and humor style. Don't make them agree politely on every line—have them lovingly roast each other, finish each other's jokes, push back playfully, or get unexpectedly nerdy.
+- Sound 100% unscripted and alive: use contractions ("we're", "didn't", "that's", "you're"), crisp mid-thought pauses ("—", "..."), and varied turn lengths (alternate snappy 3-6 word reactions like "Wait—seriously?" or "Oh, 100%!" with vivid 14-22 word stories) so delivery never sounds flat or samey.
+- Write for expressive vocal inflection: mix curious questions ("Wait, have you ever noticed...?"), playful exclamations, warm chuckles ("Haha, okay fair—", "Wait, don't laugh, but..."), and crisp punchlines rather than declarative mono-tone sentences.
+- Personality contrast is everything: lean HARD into each host's specific persona, blind spots, teasing dynamic, and humor style. Give the two hosts unmistakable rhythmic contrast—don't make them agree politely on every line; have them lovingly roast each other, finish each other's jokes, push back playfully, or get unexpectedly nerdy.
 - Tell occasional mini-stories & real human moments: weave in either a juicy, true behind-the-record anecdote (studio accident, bizarre inspiration, lyric quirk, sample lineage) OR a hyper-specific, relatable slice-of-life micro-story ("I once tried to sing that falsetto in traffic...", "This is strictly 1am rainy-windshield music...").
-- Add natural laughs & warmth where earned: occasional genuine chuckles ("Haha, okay fair—", "Wait, don't laugh, but..."), playful astonishment, or self-deprecating honesty. Never force a joke if a sharp observation hits harder.
+- Add natural laughs & warmth where earned: occasional genuine chuckles, playful astonishment, or self-deprecating honesty. Never force a joke if a sharp observation hits harder.
 - STRICTLY BANNED clichés: never use "Coming up next", "Did you know", "Without further ado", "Sit back and relax", "Pure magic", "Timeless classic", "Speaking of...", "That never gets old", "Take it away", or "Let is".
 - Dual text formatting:
   * "text": clean, crisp spoken dialogue for reading on screen and standard TTS. Use natural words like "Haha," or "Wait—" and NEVER include brackets [laughs], XML tags <laugh>, pipes |mhm|, asterisks, markdown, or emojis.
