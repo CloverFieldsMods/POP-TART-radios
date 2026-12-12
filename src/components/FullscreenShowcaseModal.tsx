@@ -74,6 +74,10 @@ interface FullscreenShowcaseModalProps {
   onJumpToTrack: (index: number) => void;
   onSeek: (event: React.ChangeEvent<HTMLInputElement>) => void;
   onToggleMute: () => void;
+  cassetteSide?: "A" | "B";
+  isFlippingTape?: boolean;
+  onOpenPressingPicker?: () => void;
+  onOpenJCard?: () => void;
 }
 
 const WARM_DIM_STORAGE_KEY = "pop-studio:fullscreen-warm-dim";
@@ -103,7 +107,17 @@ function getHardwareFormatLabel(
   if (deckMode === "cassette") return "Type II Chrome";
   if (deckMode === "cd") return "CD-DA · 44.1 kHz";
   if (vinylColorMode === "black") return "Classic Black 180g";
-  if (vinylColorMode === "album") return "Album Pressing";
+  if (vinylColorMode === "liquid") {
+    return discInfo?.pressingType === "liquid" && discInfo.vinylColorLabel
+      ? discInfo.vinylColorLabel
+      : "Liquid-Filled Vinyl";
+  }
+  if (vinylColorMode === "splatter") {
+    return discInfo?.pressingType === "splatter" && discInfo.vinylColorLabel
+      ? discInfo.vinylColorLabel
+      : "Splatter Vinyl";
+  }
+  if (vinylColorMode === "album") return "Cover-Matched Vinyl";
   if (vinylColorMode === "ruby") return "Ruby Red Vinyl";
   if (vinylColorMode === "cobalt") return "Cobalt Blue Vinyl";
   if (vinylColorMode === "mint") return "Emerald Mint Vinyl";
@@ -111,11 +125,7 @@ function getHardwareFormatLabel(
   if (vinylColorMode === "cream") return "Bone Cream Vinyl";
   if (vinylColorMode === "clear") return "Crystal Clear Vinyl";
   if (discInfo?.vinylColorLabel) return discInfo.vinylColorLabel;
-  const rawFormat = discInfo?.pressingFormat?.trim() || "";
-  if (rawFormat && !/\b(cd|compact\s*disc|cassette|tape)\b/i.test(rawFormat)) {
-    return rawFormat;
-  }
-  return "33⅓ RPM Vinyl";
+  return "Cover-Matched Vinyl";
 }
 
 export default function FullscreenShowcaseModal({
@@ -165,6 +175,10 @@ export default function FullscreenShowcaseModal({
   onJumpToTrack,
   onSeek,
   onToggleMute,
+  cassetteSide = "A",
+  isFlippingTape = false,
+  onOpenPressingPicker,
+  onOpenJCard,
 }: FullscreenShowcaseModalProps) {
   const [warmDim, setWarmDim] = useState<boolean>(() => {
     try {
@@ -620,6 +634,10 @@ export default function FullscreenShowcaseModal({
                   onSkip={onSkip}
                   onJumpToTrack={onJumpToTrack}
                   onSeek={onSeek}
+                  cassetteSide={cassetteSide}
+                  isFlippingTape={isFlippingTape}
+                  onOpenPressingPicker={onOpenPressingPicker}
+                  onOpenJCard={onOpenJCard}
                 />
 
                 {/* Subtle hairline grounding plane below hardware */}

@@ -263,6 +263,52 @@ class VinylSfxEngine {
     });
   }
 
+  // Mechanical dual-latch + cassette shell flip clack between Side A and Side B
+  public playCassetteFlip() {
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const events = [
+      { at: 0, freqFrom: 290, freqTo: 120, dur: 0.065, gain: 0.14 },
+      { at: 0.22, freqFrom: 480, freqTo: 190, dur: 0.07, gain: 0.11 },
+      { at: 0.44, freqFrom: 240, freqTo: 95, dur: 0.085, gain: 0.17 },
+    ];
+
+    for (const evt of events) {
+      const start = now + evt.at;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(evt.freqFrom, start);
+      osc.frequency.exponentialRampToValueAtTime(evt.freqTo, start + evt.dur);
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(evt.gain, start + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + evt.dur);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + evt.dur + 0.01);
+
+      const noise = ctx.createBufferSource();
+      noise.buffer = createNoiseBuffer(ctx, 0.05);
+      const hp = ctx.createBiquadFilter();
+      hp.type = "bandpass";
+      hp.frequency.setValueAtTime(1850, start);
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, start);
+      nGain.gain.linearRampToValueAtTime(0.045, start + 0.006);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, start + 0.045);
+      noise.connect(hp);
+      hp.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(start);
+      noise.stop(start + 0.05);
+    }
+  }
+
   // Warm broadcast curtain-raiser jingle at the start of a show
   public playShowIntro() {
     const ctx = this.getContext();

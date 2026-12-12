@@ -11,11 +11,15 @@ import {
   SkipForward,
   X,
 } from "lucide-react";
+import {
+  buildSplatterVisuals,
+  hexToRgba,
+  resolveVinylAppearance,
+} from "../lib/vinylAppearance";
 import type {
   MiniBroadcastAction,
   MiniBroadcastState,
   PlayerDeckMode,
-  VinylColorMode,
 } from "../types";
 
 interface MiniBroadcastPlayerProps {
@@ -29,32 +33,6 @@ function formatSec(seconds: number): string {
   const mins = Math.floor(seconds / 60);
   const secs = Math.floor(seconds % 60);
   return `${mins}:${secs.toString().padStart(2, "0")}`;
-}
-
-function resolveMiniVinylColor(
-  mode: VinylColorMode,
-  vinylColorHex: string | null,
-  fallbackHex: string,
-): { color: string | null; isLight: boolean; isClear: boolean } {
-  if (mode === "black") return { color: null, isLight: false, isClear: false };
-  if (mode === "ruby") return { color: "#9F1239", isLight: false, isClear: false };
-  if (mode === "cobalt") return { color: "#1D4ED8", isLight: false, isClear: false };
-  if (mode === "mint") return { color: "#0F766E", isLight: false, isClear: false };
-  if (mode === "amber") return { color: "#B45309", isLight: false, isClear: false };
-  if (mode === "cream") return { color: "#EAE0CC", isLight: true, isClear: false };
-  if (mode === "clear") return { color: "#CFE2F4", isLight: true, isClear: true };
-  if (mode === "album") {
-    return { color: fallbackHex || "#8B5CF6", isLight: false, isClear: false };
-  }
-  if (vinylColorHex) {
-    const clean = vinylColorHex.toUpperCase();
-    return {
-      color: clean,
-      isLight: clean === "#C9DDF2",
-      isClear: clean === "#C9DDF2",
-    };
-  }
-  return { color: null, isLight: false, isClear: false };
 }
 
 function getDeckBadge(mode: PlayerDeckMode): {
@@ -83,15 +61,11 @@ export default function MiniBroadcastPlayer({
     originY: number;
   } | null>(null);
 
-  const displayArt = !artFailed
-    ? state?.discArtUrl || state?.trackArt || null
-    : state?.trackArt && state.trackArt !== state.discArtUrl
-      ? state.trackArt
-      : null;
+  const cleanCoverArt = !artFailed ? state?.trackArt || null : null;
 
   useEffect(() => {
     setArtFailed(false);
-  }, [state?.trackTitle, state?.discArtUrl, state?.trackArt]);
+  }, [state?.trackTitle, state?.trackArt]);
 
   useEffect(() => {
     if (variant !== "floating") return;
@@ -131,44 +105,84 @@ export default function MiniBroadcastPlayer({
     } as React.CSSProperties;
   }, [state]);
 
-  const vinylStyle = useMemo(() => {
-    if (!state) return undefined;
-    const resolved = resolveMiniVinylColor(
+  const resolvedMiniVinyl = useMemo(() => {
+    if (!state) return null;
+    return resolveVinylAppearance(
       state.vinylColorMode,
-      state.vinylColorHex,
-      state.palette.progressFrom,
+      {
+        vinylColorHex: state.vinylColorHex,
+        vinylSecondaryHex: state.vinylSecondaryHex,
+        splatterColors: state.splatterColors,
+        splatterStyle: state.splatterStyle,
+        isTranslucent: state.isTranslucent,
+        pressingType: state.pressingType,
+      },
+      {
+        eqMid: state.palette.progressFrom,
+        progressFrom: state.palette.progressFrom,
+        accent: state.palette.accent,
+      },
     );
-    if (!resolved.color) return undefined;
+  }, [state]);
+
+  const miniSplatterVisuals = useMemo(
+    () =>
+      resolvedMiniVinyl?.pressingKind === "splatter"
+        ? buildSplatterVisuals(
+            resolvedMiniVinyl.splatterColors,
+            resolvedMiniVinyl.splatterStyle,
+            resolvedMiniVinyl.seedKey,
+            true,
+          )
+        : null,
+    [resolvedMiniVinyl],
+  );
+
+  const vinylStyle = useMemo(() => {
+    if (!resolvedMiniVinyl || resolvedMiniVinyl.pressingKind === "black") {
+      return undefined;
+    }
     return {
       background: `
         radial-gradient(
           circle at center,
-          rgba(0,0,0,0.16) 36%,
-          rgba(255,255,255,0.14) 39%,
-          rgba(0,0,0,0.22) 41.5%,
+          rgba(0,0,0,0.14) 36%,
+          rgba(255,255,255,0.18) 39%,
+          rgba(0,0,0,0.18) 41.5%,
           transparent 42%,
           transparent 56%,
-          rgba(0,0,0,0.18) 56.8%,
+          rgba(0,0,0,0.14) 56.8%,
           transparent 57.6%,
           transparent 74%,
-          rgba(0,0,0,0.18) 74.8%,
+          rgba(0,0,0,0.14) 74.8%,
           transparent 75.6%,
           transparent 93.5%,
-          rgba(0,0,0,0.25) 95.5%,
-          rgba(255,255,255,0.28) 98.5%,
-          rgba(0,0,0,0.32) 100%
+          rgba(0,0,0,0.2) 95.5%,
+          rgba(255,255,255,0.34) 98.5%,
+          rgba(0,0,0,0.22) 100%
         ),
         repeating-radial-gradient(
           circle at center,
-          ${resolved.isLight ? "rgba(40,32,56,0.08)" : "rgba(255,255,255,0.09)"} 0px,
-          ${resolved.isLight ? "rgba(40,32,56,0.08)" : "rgba(255,255,255,0.09)"} 0.7px,
+          ${resolvedMiniVinyl.isLight ? "rgba(40,32,56,0.08)" : "rgba(255,255,255,0.09)"} 0px,
+          ${resolvedMiniVinyl.isLight ? "rgba(40,32,56,0.08)" : "rgba(255,255,255,0.09)"} 0.7px,
           transparent 0.7px,
           transparent 2.2px
         ),
-        ${resolved.isClear ? "rgba(210, 230, 248, 0.68)" : resolved.color}
+        ${
+          resolvedMiniVinyl.isTranslucent
+            ? hexToRgba(
+                resolvedMiniVinyl.baseColor,
+                resolvedMiniVinyl.translucentAlpha,
+              )
+            : resolvedMiniVinyl.baseColor
+        }
       `,
+      backdropFilter: resolvedMiniVinyl.isTranslucent ? "blur(1px)" : undefined,
+      boxShadow: resolvedMiniVinyl.isTranslucent
+        ? "inset 0 0 0 1px rgba(255,255,255,0.5), inset 0 0 8px rgba(255,255,255,0.22)"
+        : undefined,
     } as React.CSSProperties;
-  }, [state]);
+  }, [resolvedMiniVinyl]);
 
   if (!state) {
     return (
@@ -328,20 +342,88 @@ export default function MiniBroadcastPlayer({
                 aria-hidden="true"
                 className="absolute inset-0 rounded-full turntable-platter-rim opacity-90 border border-white/75 shadow-md"
               />
+              {resolvedMiniVinyl?.isTranslucent && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-[4px] rounded-full overflow-hidden"
+                  style={{
+                    background: `radial-gradient(circle at 40% 35%, ${state.palette.progressFrom} 0%, ${state.palette.accent} 60%, ${state.palette.accent2} 100%)`,
+                  }}
+                >
+                  {cleanCoverArt && (
+                    <img
+                      src={cleanCoverArt}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover blur-[6px] scale-125 saturate-150 opacity-90"
+                    />
+                  )}
+                  <svg viewBox="0 0 100 100" className="absolute inset-0 w-full h-full" aria-hidden="true">
+                    <path d="M 26 24 L 27.3 27.7 L 31 29 L 27.3 30.3 L 26 34 L 24.7 30.3 L 21 29 L 24.7 27.7 Z" fill="#FFFFFF" opacity="0.82" />
+                    <path d="M 74 30 L 75.1 33.1 L 78.2 34.2 L 75.1 35.3 L 74 38.4 L 72.9 35.3 L 69.8 34.2 L 72.9 33.1 Z" fill="#FFF8DC" opacity="0.78" />
+                    <path d="M 68 70 L 69.2 73.3 L 72.5 74.5 L 69.2 75.7 L 68 79 L 66.8 75.7 L 63.5 74.5 L 66.8 73.3 Z" fill="#FFFFFF" opacity="0.8" />
+                    <circle cx="28" cy="72" r="1.6" fill="#FFFFFF" opacity="0.76" />
+                  </svg>
+                </div>
+              )}
               <div
                 style={vinylStyle}
-                className={`relative w-[96px] h-[96px] rounded-full vinyl-disc-realistic vinyl-rotor flex items-center justify-center ${
+                className={`relative w-[96px] h-[96px] rounded-full vinyl-disc-realistic vinyl-rotor overflow-hidden flex items-center justify-center ${
                   state.isRecordSpinning ? "" : "is-paused"
                 }`}
               >
-                <div className="w-10 h-10 rounded-full border-2 border-white/85 overflow-hidden bg-gradient-to-br from-[var(--ps-accent)] to-[var(--ps-progress-to)] flex items-center justify-center relative">
-                  {displayArt ? (
+                {resolvedMiniVinyl?.pressingKind === "liquid" && (
+                  <>
+                    <div
+                      className={`pointer-events-none absolute inset-[3px] rounded-full overflow-hidden ${
+                        state.isRecordSpinning ? "liquid-vinyl-fluid" : "liquid-vinyl-fluid is-paused"
+                      }`}
+                    >
+                      <svg viewBox="0 0 100 100" className="w-full h-full" aria-hidden="true">
+                        <path
+                          d="M 10 54 C 18 28, 46 12, 70 22 C 88 30, 94 54, 82 74 C 70 92, 42 94, 24 82 C 12 74, 6 64, 10 54 Z"
+                          fill={resolvedMiniVinyl.secondaryColor || "#38BDF8"}
+                          opacity="0.72"
+                        />
+                        <circle cx="28" cy="34" r="3" fill="#FFFFFF" opacity="0.55" />
+                        <circle cx="72" cy="68" r="3.5" fill="#FFFFFF" opacity="0.45" />
+                      </svg>
+                    </div>
+                    <div className="pointer-events-none absolute inset-0 rounded-full vinyl-grooves-overlay" />
+                  </>
+                )}
+
+                {resolvedMiniVinyl?.pressingKind === "splatter" && miniSplatterVisuals && (
+                  <>
+                    <svg viewBox="0 0 200 200" className="pointer-events-none absolute inset-0 w-full h-full" aria-hidden="true">
+                      {miniSplatterVisuals.filaments.map((f) => (
+                        <path key={f.id} d={f.d} fill={f.color} opacity={f.opacity} />
+                      ))}
+                      {miniSplatterVisuals.blobs.map((b) => (
+                        <ellipse
+                          key={b.id}
+                          cx={b.cx}
+                          cy={b.cy}
+                          rx={b.rx}
+                          ry={b.ry}
+                          transform={`rotate(${b.rotate} ${b.cx} ${b.cy})`}
+                          fill={b.color}
+                          opacity={b.opacity}
+                        />
+                      ))}
+                    </svg>
+                    <div className="pointer-events-none absolute inset-0 rounded-full vinyl-grooves-overlay" />
+                  </>
+                )}
+
+                <div className="relative z-10 w-10 h-10 rounded-full border-2 border-white/85 overflow-hidden bg-gradient-to-br from-[var(--ps-accent)] to-[var(--ps-progress-to)] flex items-center justify-center">
+                  {cleanCoverArt ? (
                     <img
-                      src={displayArt}
+                      src={cleanCoverArt}
                       alt={`${state.trackTitle} vinyl label`}
                       referrerPolicy="no-referrer"
                       onError={() => setArtFailed(true)}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover blur-[1.5px] scale-110 saturate-110"
                     />
                   ) : (
                     <Disc3 className="w-4 h-4 text-white/80" aria-hidden="true" />
@@ -378,9 +460,9 @@ export default function MiniBroadcastPlayer({
               {/* Top Cassette Label */}
               <div className="rounded-md bg-white/90 border border-black/10 px-1.5 py-1 flex items-center gap-1.5 shadow-2xs">
                 <div className="w-5 h-5 rounded-xs overflow-hidden bg-black/10 shrink-0 flex items-center justify-center">
-                  {displayArt ? (
+                  {cleanCoverArt ? (
                     <img
-                      src={displayArt}
+                      src={cleanCoverArt}
                       alt=""
                       referrerPolicy="no-referrer"
                       onError={() => setArtFailed(true)}
@@ -445,18 +527,18 @@ export default function MiniBroadcastPlayer({
                   state.isRecordSpinning ? "" : "is-paused"
                 }`}
               >
-                {displayArt && (
+                {cleanCoverArt && (
                   <div
-                    className="absolute inset-1 rounded-full overflow-hidden opacity-90 border border-white/55"
+                    className="absolute inset-1 rounded-full overflow-hidden opacity-92 border border-white/55"
                     style={{
                       WebkitMaskImage:
-                        "radial-gradient(circle at center, transparent 0 31%, black 32% 100%)",
+                        "radial-gradient(circle at center, transparent 0 28.5%, black 29.5% 100%)",
                       maskImage:
-                        "radial-gradient(circle at center, transparent 0 31%, black 32% 100%)",
+                        "radial-gradient(circle at center, transparent 0 28.5%, black 29.5% 100%)",
                     }}
                   >
                     <img
-                      src={displayArt}
+                      src={cleanCoverArt}
                       alt={`${state.trackTitle} CD artwork`}
                       referrerPolicy="no-referrer"
                       onError={() => setArtFailed(true)}

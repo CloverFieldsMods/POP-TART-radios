@@ -1,3 +1,4 @@
+import { GoogleGenAI } from "@google/genai";
 import express from "express";
 import type { Express, Request, Response } from "express";
 import fs from "node:fs";
@@ -8,6 +9,13 @@ import { lookupDiscArtMetadata } from "./discogs.ts";
 import { lookupPlaylist, lookupTrack, searchTracksCatalog } from "./itunes.ts";
 import { generateAutoDjTrackQueries, generateBanterScript } from "./llm.ts";
 import { curateOrbCrate } from "./orbCurate.ts";
+import {
+  attachLiveRoomWebSocketServer,
+  createLiveRoom,
+  getLiveRoomState,
+  getSnapshot,
+  saveSnapshot,
+} from "./rooms.ts";
 import { synthesizeBanterAudio } from "./tts.ts";
 import { enrichTracksWithYoutube, lookupYoutubeMatch } from "./youtube.ts";
 import { sanitizeHostDuo } from "../src/lib/hosts.ts";
@@ -15,9 +23,12 @@ import type {
   BanterLength,
   BreakKind,
   BreakResponse,
+  ClockWeatherContext,
   HostDuo,
   HostFormat,
   HostPersona,
+  LiveRoomState,
+  ShareSnapshotPayload,
   Track,
   TransitionBridgeContext,
 } from "../src/types.ts";
@@ -129,7 +140,7 @@ export async function createPopStudioServer(
 
   const breakCache = new Map<string, BreakResponse>();
   const app = express();
-  app.use(express.json({ limit: "1mb" }));
+  app.use(express.json({ limit: "10mb" }));
 
   // Allow Capacitor Android WebView (https://localhost / capacitor://localhost)
   // and web embeds to talk to a hosted POP Studio API backend.
@@ -141,7 +152,7 @@ export async function createPopStudioServer(
     } else {
       res.setHeader("Access-Control-Allow-Origin", "*");
     }
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type");
     if (req.method === "OPTIONS") {
       res.status(204).end();
@@ -471,6 +482,8 @@ export async function createPopStudioServer(
         stationFrequency?: string;
         stationTagline?: string;
         nonce?: string;
+        broadcastSeed?: string;
+        earlierTracks?: unknown;
         bridgeContext?: unknown;
       };
       const prev = body?.prev ?? null;
@@ -485,6 +498,24 @@ export async function createPopStudioServer(
             .map((item) => item.trim().slice(0, 320))
             .filter(Boolean)
             .slice(-6)
+        : [];
+      const earlierTracks = Array.isArray(body?.earlierTracks)
+        ? body.earlierTracks
+            .filter(
+              (item): item is { title: string; artist?: string } =>
+                Boolean(item) &&
+                typeof item === "object" &&
+                typeof (item as { title?: unknown }).title === "string",
+            )
+            .map((item) => ({
+              title: item.title.trim().slice(0, 100),
+              artist:
+                typeof item.artist === "string"
+                  ? item.artist.trim().slice(0, 100)
+                  : "",
+            }))
+            .filter((item) => item.title.length > 0)
+            .slice(-5)
         : [];
       const deepDive = Boolean(body?.deepDive);
       const hosts = sanitizeHostDuo(body?.hosts);
@@ -510,6 +541,10 @@ export async function createPopStudioServer(
         typeof body?.nonce === "string" && body.nonce.trim()
           ? body.nonce.trim().slice(0, 48)
           : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const broadcastSeed =
+        typeof body?.broadcastSeed === "string" && body.broadcastSeed.trim()
+          ? body.broadcastSeed.trim().slice(0, 48)
+          : undefined;
       const rawBridge =
         body?.bridgeContext && typeof body.bridgeContext === "object"
           ? (body.bridgeContext as Record<string, unknown>)
@@ -540,8 +575,52 @@ export async function createPopStudioServer(
                   : "",
             }
           : null;
+      const rawBody = body as Record<string, unknown>;
+      const rawCallIn =
+        rawBody?.callInNote && typeof rawBody.callInNote === "object"
+          ? (rawBody.callInNote as Record<string, unknown>)
+          : null;
+      const callInNote =
+        rawCallIn && typeof rawCallIn.callerName === "string"
+          ? {
+              callerName: rawCallIn.callerName.trim().slice(0, 48) || "Caller",
+              transcript:
+                typeof rawCallIn.transcript === "string"
+                  ? rawCallIn.transcript.trim().slice(0, 420)
+                  : "",
+            }
+          : null;
+      const rawClock =
+        rawBody?.clockContext && typeof rawBody.clockContext === "object"
+          ? (rawBody.clockContext as Record<string, unknown>)
+          : null;
+      const clockContext: ClockWeatherContext | null =
+        rawClock && typeof rawClock.timeLabel === "string"
+          ? {
+              timeLabel: rawClock.timeLabel.trim().slice(0, 24),
+              daypart:
+                rawClock.daypart === "late night" ||
+                rawClock.daypart === "early morning" ||
+                rawClock.daypart === "morning" ||
+                rawClock.daypart === "afternoon" ||
+                rawClock.daypart === "evening"
+                  ? rawClock.daypart
+                  : "evening",
+              ...(typeof rawClock.weatherSummary === "string" && rawClock.weatherSummary.trim()
+                ? { weatherSummary: rawClock.weatherSummary.trim().slice(0, 80) }
+                : {}),
+              ...(typeof rawClock.temperatureLabel === "string" && rawClock.temperatureLabel.trim()
+                ? { temperatureLabel: rawClock.temperatureLabel.trim().slice(0, 20) }
+                : {}),
+            }
+          : null;
+      const isStationId = Boolean(rawBody?.isStationId) || body?.kind === "station-id";
+
       const kind: BreakKind =
-        body?.kind === "intro" || body?.kind === "outro" || body?.kind === "break"
+        body?.kind === "intro" ||
+        body?.kind === "outro" ||
+        body?.kind === "break" ||
+        body?.kind === "station-id"
           ? body.kind
           : next === null
             ? "outro"
@@ -573,6 +652,7 @@ export async function createPopStudioServer(
           next,
           upcomingTrack,
           recentBreaks,
+          earlierTracks,
           deepDive,
           kind,
           showName,
@@ -585,7 +665,11 @@ export async function createPopStudioServer(
           stationFrequency,
           stationTagline,
           nonce,
+          broadcastSeed,
           bridgeContext,
+          callInNote,
+          clockContext,
+          isStationId,
         });
         res.status(proxied.status).json(proxied.data);
         return;
@@ -595,7 +679,9 @@ export async function createPopStudioServer(
       const bridgeSig = bridgeContext
         ? `${bridgeContext.mode}:${bridgeContext.fromTrackId}->${bridgeContext.toTrackId}`
         : "";
-      const cacheKey = `${nonce}|${hostSig}|${kind}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${next?.requestNote ?? ""}:${bridgeSig}:${deepDive ? "deep" : "std"}`;
+      const callInSig = callInNote ? `${callInNote.callerName}:${callInNote.transcript.slice(0, 40)}` : "";
+      const clockSig = clockContext ? `${clockContext.timeLabel}:${clockContext.weatherSummary ?? ""}` : "";
+      const cacheKey = `${broadcastSeed ?? ""}|${nonce}|${hostSig}|${kind}:${isStationId ? "sid" : ""}:${showName ?? ""}:${prev?.id ?? "start"}->${next?.id ?? "end"}:${prev?.title ?? ""}->${next?.title ?? ""}:${next?.requestNote ?? ""}:${bridgeSig}:${callInSig}:${clockSig}:${deepDive ? "deep" : "std"}`;
       const cached = breakCache.get(cacheKey);
       if (cached && cached.audio) {
         res.json(cached);
@@ -609,13 +695,18 @@ export async function createPopStudioServer(
         trackIndex,
         upcomingTrack,
         recentBreaks,
+        earlierTracks,
         hosts,
         hostFormat,
         banterLength,
         customVibe,
         stationFrequency,
         stationTagline,
+        broadcastSeed,
         bridgeContext,
+        callInNote,
+        clockContext,
+        isStationId,
       });
 
       try {
@@ -733,6 +824,96 @@ export async function createPopStudioServer(
     }
   });
 
+  app.post("/api/transcribe-callin", async (req: Request, res: Response) => {
+    try {
+      const body = req.body as { audioBase64?: unknown; mimeType?: unknown };
+      const rawAudio = typeof body?.audioBase64 === "string" ? body.audioBase64.trim() : "";
+      if (!rawAudio) {
+        res.status(400).json({ error: "Audio clip payload is required." });
+        return;
+      }
+      const dataUrlMatch = rawAudio.match(/^data:([^;]+);base64,(.+)$/i);
+      const base64 = dataUrlMatch ? dataUrlMatch[2] : rawAudio;
+      const detectedMime =
+        typeof body?.mimeType === "string" && /^audio\/[a-z0-9.+-]+$/i.test(body.mimeType.trim())
+          ? body.mimeType.trim()
+          : dataUrlMatch?.[1] || "audio/webm";
+
+      if (base64.length > 9_500_000) {
+        res.status(413).json({ error: "Voice note is too large (max ~7 MB)." });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.json({ transcript: "" });
+        return;
+      }
+
+      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+      const result = await ai.models.generateContent({
+        model: "gemini-3.5-transcribe",
+        contents: {
+          parts: [
+            { inlineData: { mimeType: detectedMime, data: base64 } },
+            {
+              text: "Transcribe this radio listener call-in voice memo verbatim in plain text.",
+            },
+          ],
+        },
+      });
+
+      const transcript = (result.text ?? "").trim().slice(0, 420);
+      res.json({ transcript });
+    } catch {
+      // Allow recording to air even if transcription fails
+      res.json({ transcript: "" });
+    }
+  });
+
+  app.post("/api/snapshots", (req: Request, res: Response) => {
+    try {
+      const payload = (req.body ?? {}) as Partial<ShareSnapshotPayload>;
+      const saved = saveSnapshot(payload);
+      res.json({ id: saved.id, createdAt: saved.snapshot.createdAt });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to save station snapshot.";
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.get("/api/snapshots/:id", (req: Request, res: Response) => {
+    const id = String(req.params.id ?? "");
+    const snap = getSnapshot(id);
+    if (!snap) {
+      res.status(404).json({ error: "Station snapshot not found." });
+      return;
+    }
+    res.json(snap);
+  });
+
+  app.post("/api/rooms", (req: Request, res: Response) => {
+    try {
+      const initial = (req.body ?? {}) as Partial<LiveRoomState>;
+      const created = createLiveRoom(initial);
+      res.json(created);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to start live room.";
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.get("/api/rooms/:id", (req: Request, res: Response) => {
+    const id = String(req.params.id ?? "");
+    const state = getLiveRoomState(id);
+    if (!state) {
+      res.status(404).json({ error: "Live room not found or has ended." });
+      return;
+    }
+    res.json(state);
+  });
+
   const releaseDir = path.resolve(distDir, "..", "release");
 
   app.get("/api/desktop-download", (_req: Request, res: Response) => {
@@ -803,6 +984,7 @@ export async function createPopStudioServer(
   }
 
   const server = http.createServer(app);
+  attachLiveRoomWebSocketServer(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => {

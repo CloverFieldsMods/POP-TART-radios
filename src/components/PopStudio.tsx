@@ -23,8 +23,10 @@ import {
   Layers,
   ListMusic,
   Maximize2,
+  Mic,
   Moon,
   Pause,
+  PhoneCall,
   Play,
   Plus,
   Radio,
@@ -62,23 +64,31 @@ import {
   persistSavedStations,
   sanitizePortableTracks,
 } from "../lib/savedStations";
-import {
-  decodeSharedStationFromHash,
-  encodeSharedStationUrl,
-} from "../lib/stationShare";
+import { decodeSharedStationFromHash } from "../lib/stationShare";
 import {
   loadStudioSettings,
   resolveStudioPalette,
   saveStudioSettings,
 } from "../lib/studioSettings";
+import { fetchClockWeatherContext } from "../lib/clockWeather";
 import {
+  computeCassetteSplit,
+  computeShowChapters,
+  getCassetteSideForIndex,
+} from "../lib/cassetteHelper";
+import {
+  createLiveRoomSmart,
+  createStationSnapshotSmart,
   fetchAutoDjSmart,
   fetchDesktopDownloadInfo,
+  fetchLiveRoomSmart,
+  fetchStationSnapshotSmart,
   generateBreakSmart,
   lookupDiscArtSmart,
   lookupPlaylistSmart,
   lookupYoutubeMatchSmart,
   resolveExportFetchUrl,
+  resolveWebSocketUrl,
   searchSongsSmart,
 } from "../lib/apiClient";
 import { masterVoiceAudioToBlobUrl } from "../lib/voiceMastering";
@@ -95,14 +105,18 @@ import {
 import showcaseCassetteDeckImg from "../assets/images/showcase_cassette_deck_1796914406447.jpg";
 import showcaseVinylBoothImg from "../assets/images/showcase_vinyl_booth_1796914408123.jpg";
 import { vinylSfx } from "../lib/sfx";
+import CallInModal from "./CallInModal";
+import CassetteJCardModal from "./CassetteJCardModal";
 import CrateFlipbook from "./CrateFlipbook";
 import CrateOrbAssistant from "./CrateOrbAssistant";
 import FullscreenShowcaseModal from "./FullscreenShowcaseModal";
 import HostSelectorModal from "./HostSelectorModal";
 import MiniBroadcastPlayer from "./MiniBroadcastPlayer";
 import PlayerDeckStage, { type DiscArtInfo } from "./PlayerDeckStage";
+import PressingPickerModal from "./PressingPickerModal";
 import RetroEqualizerCanvas from "./RetroEqualizerCanvas";
 import SavedStationsModal from "./SavedStationsModal";
+import ShareRoomModal from "./ShareRoomModal";
 import StartExperience from "./StartExperience";
 import StudioCustomizerModal from "./StudioCustomizerModal";
 import YouTubeMonitor, { type YouTubePlayerHandle } from "./YouTubeMonitor";
@@ -112,15 +126,20 @@ import type {
   BreakKind,
   BreakResponse,
   BreakSource,
+  CallInNote,
+  ClockWeatherContext,
+  DiscArtMetadata,
   HostDuo,
   HostFormat,
   HostPersona,
+  LiveRoomState,
   MiniBroadcastAction,
   MiniBroadcastState,
   PlaybackPhase,
   PlayerDeckMode,
   PlaylistResponse,
   PopStudioDesktopBridge,
+  PressingVariant,
   RecordedMixSegment,
   SavedStation,
   StudioSettings,
@@ -342,6 +361,17 @@ function shouldUseDeepDive(
   return false;
 }
 
+function shouldUseStationId(
+  trackIndex: number,
+  mode: BanterMode,
+  list: Track[] = [],
+): boolean {
+  if (mode === "chill") return false;
+  const orderIdx =
+    list.length > 0 ? getPlayableOrderPosition(list, trackIndex) : trackIndex;
+  return orderIdx > 0 && orderIdx % 3 === 0;
+}
+
 const HOSTS_STORAGE_KEY = "pop-studio-hosts-v1";
 
 function loadSavedHosts(): HostDuo {
@@ -507,6 +537,24 @@ export default function PopStudio() {
   const [discInfoByTrackId, setDiscInfoByTrackId] = useState<
     Record<string, DiscArtInfo>
   >({});
+  const [selectedPressings, setSelectedPressings] = useState<
+    Record<string, PressingVariant>
+  >({});
+  const [isPressingPickerOpen, setIsPressingPickerOpen] = useState(false);
+  const [isJCardOpen, setIsJCardOpen] = useState(false);
+  const [jCardLinerNote, setJCardLinerNote] = useState("");
+  const [isFlippingTape, setIsFlippingTape] = useState(false);
+  const [isCallInOpen, setIsCallInOpen] = useState(false);
+  const [callInQueue, setCallInQueue] = useState<CallInNote[]>([]);
+  const [activeCallIn, setActiveCallIn] = useState<CallInNote | null>(null);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isCreatingRoom, setIsCreatingRoom] = useState(false);
+  const [liveRoomSession, setLiveRoomSession] = useState<{
+    roomId: string;
+    hostKey: string;
+  } | null>(null);
+  const [tunedRoomId, setTunedRoomId] = useState<string | null>(null);
+  const [liveListenerCount, setLiveListenerCount] = useState(0);
   const [upNextView, setUpNextView] = useState<"list" | "crate">("crate");
   const [bridgeAnchorTrackId, setBridgeAnchorTrackId] = useState<string | null>(
     null,
@@ -633,12 +681,29 @@ export default function PopStudio() {
   const speechRunIdRef = useRef<number>(0);
   const sessionIdRef = useRef<number>(0);
   const breakRoundNonceRef = useRef<number>(1);
+  const broadcastSessionSeedRef = useRef<string>(
+    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+  );
+  const playedTrackHistoryRef = useRef<Array<{ title: string; artist: string }>>(
+    [],
+  );
   const breakCacheRef = useRef<Map<string, Promise<CachedBreak | null>>>(
     new Map(),
   );
   const recentBreaksRef = useRef<string[]>([]);
   const objectUrlsRef = useRef<string[]>([]);
   const armedBridgeRef = useRef<TransitionBridgeContext | null>(armedBridge);
+  const callInQueueRef = useRef<CallInNote[]>(callInQueue);
+  const callInStageRef = useRef<"idle" | "caller-audio" | "host-reply">("idle");
+  const pendingCallInBreakRef = useRef<{
+    breakData: CachedBreak;
+    playableIndex: number;
+    activeSession: number;
+  } | null>(null);
+  const cassetteFlipTimerRef = useRef<number | null>(null);
+  const roomWsRef = useRef<WebSocket | null>(null);
+  const selectedPressingsRef = useRef<Record<string, PressingVariant>>(selectedPressings);
+  const jCardLinerNoteRef = useRef<string>(jCardLinerNote);
 
   const effectiveShowName = studioSettings.stationName.trim() || showName;
 
@@ -659,6 +724,9 @@ export default function PopStudio() {
   isMutedRef.current = isMuted;
   isRecordingMixRef.current = isRecordingMix;
   armedBridgeRef.current = armedBridge;
+  callInQueueRef.current = callInQueue;
+  selectedPressingsRef.current = selectedPressings;
+  jCardLinerNoteRef.current = jCardLinerNote;
 
   const [hostA, hostB] = hosts;
 
@@ -1269,6 +1337,10 @@ export default function PopStudio() {
       nextTrack: Track | null,
       deepDive: boolean,
       kind: BreakKind = nextTrack === null ? "outro" : prevTrack === null ? "intro" : "break",
+      options?: {
+        callInNote?: CallInNote | null;
+        clockContext?: ClockWeatherContext | null;
+      },
     ): Promise<CachedBreak | null> => {
       const showLabel = showNameRef.current;
       const trackCount = tracksRef.current.length;
@@ -1288,24 +1360,39 @@ export default function PopStudio() {
       const bridgeSig = matchedBridge
         ? `${matchedBridge.mode}:${matchedBridge.fromTrackId}->${matchedBridge.toTrackId}`
         : "";
+      const hasCallIn = Boolean(options?.callInNote);
+      const skipCache = hasCallIn;
       const cacheKey = `${hostSig}|${kind}:${showLabel}:${prevTrack?.id ?? "start"}->${nextTrack?.id ?? "end"}:${nextTrack?.requestNote ?? ""}:${bridgeSig}:${deepDive ? "deep" : "std"}`;
-      const existing = breakCacheRef.current.get(cacheKey);
-      if (existing) {
-        return existing;
+      if (!skipCache) {
+        const existing = breakCacheRef.current.get(cacheKey);
+        if (existing) {
+          return existing;
+        }
       }
 
       const upcomingTrack =
         targetIndex >= 0 && targetIndex + 1 < tracksRef.current.length
           ? tracksRef.current[targetIndex + 1] ?? null
           : null;
+      const earlierTracks = playedTrackHistoryRef.current
+        .filter(
+          (item) =>
+            item.title !== prevTrack?.title && item.title !== nextTrack?.title,
+        )
+        .slice(-5);
 
       const promise = (async (): Promise<CachedBreak | null> => {
         try {
+          const clockCtx =
+            options?.clockContext ??
+            (await fetchClockWeatherContext().catch(() => null));
+
           const data = await generateBreakSmart({
             prev: prevTrack,
             next: nextTrack,
             upcomingTrack,
             recentBreaks: recentBreaksRef.current.slice(-6),
+            earlierTracks,
             deepDive,
             kind,
             showName: showLabel,
@@ -1317,12 +1404,21 @@ export default function PopStudio() {
             customVibe: activeSettings.customVibePrompt,
             stationFrequency: activeSettings.stationFrequency,
             stationTagline: activeSettings.stationTagline,
-            nonce: `r-${breakRoundNonceRef.current}`,
+            nonce: `${broadcastSessionSeedRef.current}-r-${breakRoundNonceRef.current}`,
+            broadcastSeed: broadcastSessionSeedRef.current,
             bridgeContext: matchedBridge,
+            callInNote: options?.callInNote
+              ? {
+                  callerName: options.callInNote.callerName,
+                  transcript: options.callInNote.transcript,
+                }
+              : null,
+            clockContext: clockCtx,
+            isStationId: kind === "station-id",
           });
 
           if (!data || !Array.isArray(data.turns) || data.turns.length === 0) {
-            breakCacheRef.current.delete(cacheKey);
+            if (!skipCache) breakCacheRef.current.delete(cacheKey);
             return null;
           }
 
@@ -1351,12 +1447,14 @@ export default function PopStudio() {
             ttsError: data.ttsError,
           };
         } catch {
-          breakCacheRef.current.delete(cacheKey);
+          if (!skipCache) breakCacheRef.current.delete(cacheKey);
           return null;
         }
       })();
 
-      breakCacheRef.current.set(cacheKey, promise);
+      if (!skipCache) {
+        breakCacheRef.current.set(cacheKey, promise);
+      }
       return promise;
     },
     [],
@@ -1499,11 +1597,18 @@ export default function PopStudio() {
         return;
       }
 
-      const deepDive = shouldUseDeepDive(nextIdx, modeRef.current, list);
+      const upcomingKind: BreakKind =
+        !matchedBridge && shouldUseStationId(nextIdx, modeRef.current, list)
+          ? "station-id"
+          : "break";
+      const deepDive =
+        upcomingKind === "station-id"
+          ? false
+          : shouldUseDeepDive(nextIdx, modeRef.current, list);
       const bridgeSig = matchedBridge
         ? `${matchedBridge.mode}:${matchedBridge.fromTrackId}->${matchedBridge.toTrackId}`
         : "";
-      const cacheKey = `${hostSig}|break:${showNameRef.current}:${prevTrack?.id ?? "start"}->${nextTrack.id}:${nextTrack.requestNote ?? ""}:${bridgeSig}:${deepDive ? "deep" : "std"}`;
+      const cacheKey = `${hostSig}|${upcomingKind}:${showNameRef.current}:${prevTrack?.id ?? "start"}->${nextTrack.id}:${nextTrack.requestNote ?? ""}:${bridgeSig}:${deepDive ? "deep" : "std"}`;
       if (breakCacheRef.current.has(cacheKey)) {
         return;
       }
@@ -1522,7 +1627,7 @@ export default function PopStudio() {
             prevTrack,
             nextTrack,
             deepDive,
-            "break",
+            upcomingKind,
           );
         }
       }, 1_500);
@@ -1735,6 +1840,13 @@ export default function PopStudio() {
 
       const track = list[playableIndex];
       const activeSession = sessionIdRef.current;
+      playedTrackHistoryRef.current = [
+        ...playedTrackHistoryRef.current.filter(
+          (item) =>
+            !(item.title === track.title && item.artist === track.artist),
+        ),
+        { title: track.title, artist: track.artist },
+      ].slice(-8);
       setNotice(null);
 
       let resolvedYoutubeId =
@@ -1903,6 +2015,9 @@ export default function PopStudio() {
 
   const transitionAfterBreak = useCallback(
     async (targetIndex: number, sessionId: number) => {
+      callInStageRef.current = "idle";
+      pendingCallInBreakRef.current = null;
+      setActiveCallIn(null);
       if (breakKindRef.current === "outro") {
         await completeBroadcastCleanly(sessionId, true);
         return;
@@ -2195,7 +2310,6 @@ export default function PopStudio() {
       setShowCompleted(false);
 
       const isShowOpening = prevTrack === null;
-      const desiredKind: BreakKind = isShowOpening ? "intro" : "break";
       const activeBridge = armedBridgeRef.current;
       const isArmedBridgeHere = Boolean(
         !isShowOpening &&
@@ -2205,10 +2319,31 @@ export default function PopStudio() {
           activeBridge.toTrackId === nextTrack.id,
       );
 
-      if (
+      const matchedCallIn = !isShowOpening
+        ? callInQueueRef.current.find(
+            (n) =>
+              !n.aired &&
+              (n.targetTrackId === nextTrack.id || n.targetTrackId === "NEXT"),
+          ) ?? null
+        : null;
+
+      const isStationIdHere =
         allowBanter &&
-        (shouldPlayBanter(playableIndex, modeRef.current, list) ||
-          isArmedBridgeHere)
+        !isShowOpening &&
+        !isArmedBridgeHere &&
+        !matchedCallIn &&
+        shouldUseStationId(playableIndex, modeRef.current, list);
+      const desiredKind: BreakKind = isShowOpening
+        ? "intro"
+        : isStationIdHere
+          ? "station-id"
+          : "break";
+
+      if (
+        (allowBanter &&
+          (shouldPlayBanter(playableIndex, modeRef.current, list) ||
+            isArmedBridgeHere)) ||
+        Boolean(matchedCallIn)
       ) {
         ytMonitorRef.current?.stop();
         activeTrackEngineRef.current = "audio";
@@ -2251,6 +2386,14 @@ export default function PopStudio() {
         setIsPlaying(true);
         isPlayingRef.current = true;
 
+        if (matchedCallIn) {
+          const updatedCallIns = callInQueueRef.current.map((n) =>
+            n.id === matchedCallIn.id ? { ...n, aired: true } : n,
+          );
+          callInQueueRef.current = updatedCallIns;
+          setCallInQueue(updatedCallIns);
+        }
+
         // Cue Show Intro jingle on show open, or studio chime between records
         const useIntroSfx =
           sfxEnabledRef.current && studioSettingsRef.current.sfxIntroEnabled;
@@ -2273,11 +2416,10 @@ export default function PopStudio() {
           vinylSfx.playRadioChime();
         }
 
-        const deepDive = shouldUseDeepDive(
-          playableIndex,
-          modeRef.current,
-          list,
-        );
+        const deepDive =
+          desiredKind === "station-id"
+            ? false
+            : shouldUseDeepDive(playableIndex, modeRef.current, list);
         const breakData = await getOrPrefetchBreak(
           activeSession,
           playableIndex,
@@ -2285,6 +2427,7 @@ export default function PopStudio() {
           nextTrack,
           deepDive,
           desiredKind,
+          matchedCallIn ? { callInNote: matchedCallIn } : undefined,
         );
 
         if (sessionIdRef.current !== activeSession) {
@@ -2322,6 +2465,38 @@ export default function PopStudio() {
           phaseRef.current = "playing-break";
           setCurrentTime(0);
           setDuration(0);
+
+          // If a Call-In note was queued, air the listener's voice note clip FIRST before host reply!
+          if (matchedCallIn?.audioDataUrl && audioRef.current) {
+            callInStageRef.current = "caller-audio";
+            pendingCallInBreakRef.current = {
+              breakData,
+              playableIndex,
+              activeSession,
+            };
+            setActiveCallIn(matchedCallIn);
+            setSpeechTurnIndex(null);
+            const bus = ensureBroadcastAudioBus(audioRef.current);
+            bus?.resume();
+            bus?.setMode("voice", 1.0);
+            audioRef.current.pause();
+            audioRef.current.volume = studioSettingsRef.current.voiceVolume;
+            audioRef.current.playbackRate = 1;
+            audioRef.current.src = matchedCallIn.audioDataUrl;
+            audioRef.current.load();
+
+            try {
+              await audioRef.current.play();
+              if (sessionIdRef.current !== activeSession) return;
+              setIsPlaying(true);
+              isPlayingRef.current = true;
+              return;
+            } catch {
+              // If caller audio couldn't play, fall straight through to host reply
+              callInStageRef.current = "host-reply";
+              pendingCallInBreakRef.current = null;
+            }
+          }
 
           if (breakData.audioUrl && audioRef.current) {
             const activeDuo = hostsRef.current;
@@ -2561,8 +2736,29 @@ export default function PopStudio() {
   const advanceAfterTrack = useCallback(
     async (prevTrack: Track | null, allowBanter: boolean) => {
       const activeSession = sessionIdRef.current;
-      const nextIdx = findNextPlayableIndex(indexRef.current + 1);
+      const prevIdx = indexRef.current;
+      const nextIdx = findNextPlayableIndex(prevIdx + 1);
       if (nextIdx !== -1) {
+        if (
+          studioSettingsRef.current.deckMode === "cassette" &&
+          tracksRef.current.length > 1
+        ) {
+          const { splitIndex } = computeCassetteSplit(tracksRef.current);
+          if (prevIdx < splitIndex && nextIdx >= splitIndex) {
+            vinylSfx.playCassetteFlip();
+            setIsFlippingTape(true);
+            if (cassetteFlipTimerRef.current !== null) {
+              window.clearTimeout(cassetteFlipTimerRef.current);
+            }
+            cassetteFlipTimerRef.current = window.setTimeout(() => {
+              cassetteFlipTimerRef.current = null;
+              setIsFlippingTape(false);
+            }, 680);
+            setNotice("Flipping cassette to Side B…");
+            await new Promise((r) => window.setTimeout(r, 420));
+            if (sessionIdRef.current !== activeSession) return;
+          }
+        }
         await startPlaybackAt(nextIdx, allowBanter, prevTrack);
         return;
       }
@@ -2580,17 +2776,10 @@ export default function PopStudio() {
       if (loopEnabledRef.current) {
         const loopIdx = findNextPlayableIndex(0);
         if (loopIdx !== -1) {
-          const wrapNextTrack = tracksRef.current[loopIdx];
-          const hostSig = getHostSignature(hostsRef.current, studioSettingsRef.current);
-          const wrapKey = wrapNextTrack
-            ? `${hostSig}|break:${showNameRef.current}:${prevTrack?.id ?? "start"}->${wrapNextTrack.id}:${wrapNextTrack.requestNote ?? ""}:std`
-            : "";
-          const wrapCached = wrapKey ? breakCacheRef.current.get(wrapKey) : undefined;
           breakCacheRef.current.clear();
           breakRoundNonceRef.current += 1;
-          if (wrapKey && wrapCached) {
-            breakCacheRef.current.set(wrapKey, wrapCached);
-          }
+          broadcastSessionSeedRef.current = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+          playedTrackHistoryRef.current = [];
           await startPlaybackAt(loopIdx, allowBanter, prevTrack);
           return;
         }
@@ -2610,6 +2799,55 @@ export default function PopStudio() {
     finalizeActiveRecordedSegment(false);
     cancelSkipFade();
     if (phaseRef.current === "playing-break") {
+      if (
+        callInStageRef.current === "caller-audio" &&
+        pendingCallInBreakRef.current
+      ) {
+        const pending = pendingCallInBreakRef.current;
+        pendingCallInBreakRef.current = null;
+        callInStageRef.current = "host-reply";
+        if (sessionIdRef.current !== pending.activeSession) {
+          callInStageRef.current = "idle";
+          setActiveCallIn(null);
+          return;
+        }
+        if (pending.breakData.audioUrl && audioRef.current) {
+          const bus = ensureBroadcastAudioBus(audioRef.current);
+          bus?.resume();
+          bus?.setMode("voice", 1.0);
+          pinActivePlaybackUrl(pending.breakData.audioUrl);
+          audioRef.current.pause();
+          audioRef.current.volume = studioSettingsRef.current.voiceVolume;
+          audioRef.current.playbackRate = 1;
+          audioRef.current.src = pending.breakData.audioUrl;
+          audioRef.current.load();
+          void audioRef.current
+            .play()
+            .then(() => {
+              if (sessionIdRef.current === pending.activeSession) {
+                setIsPlaying(true);
+                isPlayingRef.current = true;
+              }
+            })
+            .catch(() => {
+              if (sessionIdRef.current === pending.activeSession) {
+                void playBrowserHostedBreak(
+                  pending.breakData.turns,
+                  pending.playableIndex,
+                  pending.activeSession,
+                );
+              }
+            });
+          return;
+        }
+        void playBrowserHostedBreak(
+          pending.breakData.turns,
+          pending.playableIndex,
+          pending.activeSession,
+        );
+        return;
+      }
+
       void transitionAfterBreak(indexRef.current, sessionIdRef.current);
       return;
     }
@@ -2622,6 +2860,7 @@ export default function PopStudio() {
     advanceAfterTrack,
     cancelSkipFade,
     finalizeActiveRecordedSegment,
+    playBrowserHostedBreak,
     transitionAfterBreak,
   ]);
 
@@ -2927,6 +3166,12 @@ export default function PopStudio() {
     const audio = audioRef.current;
 
     if (phaseRef.current === "idle") {
+      if (showCompleted) {
+        breakCacheRef.current.clear();
+        breakRoundNonceRef.current += 1;
+        broadcastSessionSeedRef.current = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        playedTrackHistoryRef.current = [];
+      }
       const startIdx = showCompleted ? 0 : indexRef.current || 0;
       await startPlaybackAt(startIdx, true, null);
       return;
@@ -2995,6 +3240,12 @@ export default function PopStudio() {
     }
 
     if (!audio?.src) {
+      if (showCompleted) {
+        breakCacheRef.current.clear();
+        breakRoundNonceRef.current += 1;
+        broadcastSessionSeedRef.current = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        playedTrackHistoryRef.current = [];
+      }
       const startIdx = showCompleted ? 0 : indexRef.current || 0;
       await startPlaybackAt(startIdx, true, null);
       return;
@@ -3056,6 +3307,9 @@ export default function PopStudio() {
       phaseRef.current === "loading-break" ||
       phaseRef.current === "playing-break"
     ) {
+      callInStageRef.current = "idle";
+      pendingCallInBreakRef.current = null;
+      setActiveCallIn(null);
       finalizeActiveRecordedSegment(false);
       sessionIdRef.current += 1;
       cancelCommentaryPause();
@@ -3189,6 +3443,9 @@ export default function PopStudio() {
         breakCacheRef.current.clear();
         breakRoundNonceRef.current += 1;
       }
+      callInStageRef.current = "idle";
+      pendingCallInBreakRef.current = null;
+      setActiveCallIn(null);
       sessionIdRef.current += 1;
       cancelCommentaryPause();
       cancelBrowserSpeech();
@@ -3443,12 +3700,18 @@ export default function PopStudio() {
   const handleLaunchRadioFromCrate = useCallback(async () => {
     const list = tracksRef.current;
     if (list.length === 0) return;
+    setIsRequestOpen(false);
+    callInStageRef.current = "idle";
+    pendingCallInBreakRef.current = null;
+    setActiveCallIn(null);
     clearRecordedMix();
     armedBridgeRef.current = null;
     setArmedBridge(null);
     setBridgeAnchorTrackId(null);
     breakCacheRef.current.clear();
     breakRoundNonceRef.current += 1;
+    broadcastSessionSeedRef.current = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    playedTrackHistoryRef.current = [];
     sessionIdRef.current += 1;
     setNotice(null);
     setShowCompleted(false);
@@ -3578,6 +3841,9 @@ export default function PopStudio() {
     setFadeStage(null);
     setShowCompleted(false);
     setIsRequestOpen(false);
+    callInStageRef.current = "idle";
+    pendingCallInBreakRef.current = null;
+    setActiveCallIn(null);
     setBridgeAnchorTrackId(null);
     armedBridgeRef.current = null;
     setArmedBridge(null);
@@ -3624,6 +3890,8 @@ export default function PopStudio() {
         setBridgeAnchorTrackId(null);
         breakCacheRef.current.clear();
         breakRoundNonceRef.current += 1;
+        broadcastSessionSeedRef.current = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+        playedTrackHistoryRef.current = [];
         sessionIdRef.current += 1;
 
         originalTracksRef.current = data.tracks;
@@ -3680,6 +3948,8 @@ export default function PopStudio() {
       clearRecordedMix();
       breakCacheRef.current.clear();
       breakRoundNonceRef.current += 1;
+      broadcastSessionSeedRef.current = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      playedTrackHistoryRef.current = [];
       sessionIdRef.current += 1;
 
       const rundownLines = orbTracks
@@ -3769,6 +4039,8 @@ export default function PopStudio() {
       clearRecordedMix();
       breakCacheRef.current.clear();
       breakRoundNonceRef.current += 1;
+      broadcastSessionSeedRef.current = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      playedTrackHistoryRef.current = [];
       sessionIdRef.current += 1;
 
       const parsedEntries = sortedFiles.map((file) => {
@@ -4135,13 +4407,77 @@ export default function PopStudio() {
     return () => window.clearInterval(id);
   }, [cancelBrowserSpeech, cancelCommentaryPause, cancelSkipFade, sleepEndAt]);
 
-  // Hydrate shared station from #station=... URL hash on initial load
+  // Hydrate shared station from ?snapshot=, ?room=, or #station= on initial load
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const snapshotId = params.get("snapshot")?.trim();
+    const roomId = params.get("room")?.trim();
     const hash = window.location.hash;
-    if (!hash || !hash.includes("station=")) return;
 
     let cancelled = false;
+
+    if (roomId) {
+      void fetchLiveRoomSmart(roomId).then((room) => {
+        if (cancelled || !room) return;
+        originalTracksRef.current = room.tracks;
+        setTracks(room.tracks);
+        tracksRef.current = room.tracks;
+        setShowName(room.showName);
+        setBanterMode(room.banterMode);
+        setHosts(room.hosts);
+        hostsRef.current = room.hosts;
+        setStudioSettings(room.settings);
+        studioSettingsRef.current = room.settings;
+        if (room.selectedPressings) {
+          setSelectedPressings(room.selectedPressings);
+        }
+        setCurrentIndex(Math.min(room.currentIndex, Math.max(0, room.tracks.length - 1)));
+        indexRef.current = Math.min(room.currentIndex, Math.max(0, room.tracks.length - 1));
+        setTurns(room.turns ?? []);
+        setLiveListenerCount(room.listenerCount ?? 1);
+        setTunedRoomId(room.roomId);
+        setStudioView("booth");
+        setNotice(`Tuned into live room "${room.showName}".`);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (snapshotId) {
+      void fetchStationSnapshotSmart(snapshotId).then((snap) => {
+        if (cancelled || !snap) return;
+        originalTracksRef.current = snap.tracks;
+        setTracks(snap.tracks);
+        tracksRef.current = snap.tracks;
+        setShowName(snap.showName);
+        setBanterMode(snap.banterMode);
+        setHosts(snap.hosts);
+        hostsRef.current = snap.hosts;
+        setStudioSettings(snap.settings);
+        studioSettingsRef.current = snap.settings;
+        saveStudioSettings(snap.settings);
+        if (snap.selectedPressings) {
+          setSelectedPressings(snap.selectedPressings);
+        }
+        if (snap.jCardNote) {
+          setJCardLinerNote(snap.jCardNote);
+        }
+        setCurrentIndex(0);
+        indexRef.current = 0;
+        setPhase("idle");
+        phaseRef.current = "idle";
+        setStudioView("arrange");
+        setNotice(`Loaded shared station "${snap.showName}". Ready to spin.`);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (!hash || !hash.includes("station=")) return;
+
     void decodeSharedStationFromHash(hash).then((shared) => {
       if (cancelled || !shared) return;
       originalTracksRef.current = shared.tracks;
@@ -4179,6 +4515,211 @@ export default function PopStudio() {
       cancelled = true;
     };
   }, []);
+
+  // WebSocket sync for Tuned Listener Room
+  useEffect(() => {
+    if (!tunedRoomId || typeof window === "undefined") return;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(resolveWebSocketUrl("/ws/room"));
+    } catch {
+      return;
+    }
+    roomWsRef.current = ws;
+
+    ws.onopen = () => {
+      ws?.send(
+        JSON.stringify({
+          type: "room:join",
+          roomId: tunedRoomId,
+          role: "listener",
+        }),
+      );
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(String(event.data || "{}"));
+        if (msg.type === "room:listeners" && typeof msg.listenerCount === "number") {
+          setLiveListenerCount(msg.listenerCount);
+        } else if (msg.type === "room:state" && msg.state) {
+          const st = msg.state as LiveRoomState;
+          if (Array.isArray(st.tracks) && st.tracks.length > 0) {
+            setTracks(st.tracks);
+            tracksRef.current = st.tracks;
+          }
+          if (typeof st.currentIndex === "number") {
+            setCurrentIndex(st.currentIndex);
+            indexRef.current = st.currentIndex;
+          }
+          setShowName(st.showName);
+          setBanterMode(st.banterMode);
+          setHosts(st.hosts);
+          hostsRef.current = st.hosts;
+          setStudioSettings(st.settings);
+          studioSettingsRef.current = st.settings;
+          if (st.selectedPressings) {
+            setSelectedPressings(st.selectedPressings);
+          }
+          setTurns(st.turns ?? []);
+          setLiveListenerCount(st.listenerCount ?? 1);
+        }
+      } catch {
+        // Ignore malformed WS message
+      }
+    };
+
+    return () => {
+      try {
+        ws?.close();
+      } catch {
+        // Ignore
+      }
+      if (roomWsRef.current === ws) {
+        roomWsRef.current = null;
+      }
+    };
+  }, [tunedRoomId]);
+
+  // WebSocket broadcaster sync for Live Hosted Room
+  useEffect(() => {
+    if (!liveRoomSession || typeof window === "undefined") return;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(resolveWebSocketUrl("/ws/room"));
+    } catch {
+      return;
+    }
+    roomWsRef.current = ws;
+
+    ws.onopen = () => {
+      ws?.send(
+        JSON.stringify({
+          type: "room:join",
+          roomId: liveRoomSession.roomId,
+          role: "host",
+          hostKey: liveRoomSession.hostKey,
+        }),
+      );
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(String(event.data || "{}"));
+        if (msg.type === "room:listeners" && typeof msg.listenerCount === "number") {
+          setLiveListenerCount(msg.listenerCount);
+        }
+      } catch {
+        // Ignore
+      }
+    };
+
+    return () => {
+      try {
+        ws?.close();
+      } catch {
+        // Ignore
+      }
+      if (roomWsRef.current === ws) {
+        roomWsRef.current = null;
+      }
+    };
+  }, [liveRoomSession]);
+
+  // Broadcast live room updates when host state advances
+  useEffect(() => {
+    if (!liveRoomSession) return;
+    const ws = roomWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+    const timer = window.setTimeout(() => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const portable = sanitizePortableTracks(tracksRef.current);
+      ws.send(
+        JSON.stringify({
+          type: "room:host-update",
+          roomId: liveRoomSession.roomId,
+          hostKey: liveRoomSession.hostKey,
+          patch: {
+            showName: effectiveShowName,
+            banterMode,
+            tracks: portable,
+            currentIndex,
+            phase,
+            isPlaying,
+            turns,
+            activeTurnIndex,
+            hosts,
+            settings: studioSettings,
+            selectedPressings,
+            updatedAt: Date.now(),
+          },
+        }),
+      );
+    }, 180);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    liveRoomSession,
+    effectiveShowName,
+    banterMode,
+    tracks,
+    currentIndex,
+    phase,
+    isPlaying,
+    turns,
+    activeTurnIndex,
+    hosts,
+    studioSettings,
+    selectedPressings,
+  ]);
+
+  const handleSelectPressing = useCallback(
+    (trackId: string, variant: PressingVariant) => {
+      setSelectedPressings((prev) => ({
+        ...prev,
+        [trackId]: variant,
+      }));
+      if (studioSettingsRef.current.vinylColorMode !== "auto") {
+        const updated = {
+          ...studioSettingsRef.current,
+          vinylColorMode: "auto" as const,
+        };
+        studioSettingsRef.current = updated;
+        setStudioSettings(updated);
+        saveStudioSettings(updated);
+      }
+      setNotice(`Pressing selected: ${variant.label}`);
+    },
+    [],
+  );
+
+  const handleResetPressing = useCallback((trackId: string) => {
+    setSelectedPressings((prev) => {
+      if (!prev[trackId]) return prev;
+      const next = { ...prev };
+      delete next[trackId];
+      return next;
+    });
+    setNotice("Reset vinyl pressing back to automatic match.");
+  }, []);
+
+  const handleQueueCallIn = useCallback(
+    (note: CallInNote) => {
+      vinylSfx.playSoftSwitch();
+      setCallInQueue((prev) => {
+        const next = [...prev, note];
+        callInQueueRef.current = next;
+        return next;
+      });
+      setNotice(
+        `Call-in from ${note.callerName} queued for ${
+          note.targetTrackId === "NEXT" ? "the next break" : "the chosen song"
+        }.`,
+      );
+    },
+    [],
+  );
 
   const handleSaveCurrentStation = useCallback(
     (stationLabel: string) => {
@@ -4231,6 +4772,9 @@ export default function PopStudio() {
       revokeAllObjectUrls();
       clearRecordedMix();
       breakCacheRef.current.clear();
+      breakRoundNonceRef.current += 1;
+      broadcastSessionSeedRef.current = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      playedTrackHistoryRef.current = [];
       sessionIdRef.current += 1;
 
       originalTracksRef.current = station.tracks;
@@ -4270,55 +4814,127 @@ export default function PopStudio() {
       cancelCommentaryPause,
       cancelPrefetchTimer,
       cancelSkipFade,
+      clearPlaybackRecoveryTimers,
       clearRecordedMix,
       revokeAllObjectUrls,
     ],
   );
 
-  const copyShareUrlForPayload = useCallback(
-    async (payload: {
-      showName: string;
-      banterMode: BanterMode;
-      tracks: Track[];
-      hosts: HostDuo;
-      settings: StudioSettings;
-    }) => {
-      const url = await encodeSharedStationUrl(payload);
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(url);
-        }
-      } catch {
-        // Clipboard permission unavailable
-      }
-      setShareCopied(true);
-      setNotice("Shareable station link copied to clipboard.");
-      window.setTimeout(() => setShareCopied(false), 2400);
-    },
-    [],
-  );
-
-  const handleShareCurrentStation = useCallback(async () => {
-    await copyShareUrlForPayload({
+  const handleCreateSnapshotLink = useCallback(async (): Promise<string> => {
+    const portableTracks = sanitizePortableTracks(tracksRef.current);
+    const created = await createStationSnapshotSmart({
       showName: effectiveShowName,
       banterMode,
-      tracks: tracksRef.current,
+      tracks: portableTracks,
       hosts: hostsRef.current,
       settings: studioSettingsRef.current,
+      selectedPressings: selectedPressingsRef.current,
+      jCardNote: jCardLinerNoteRef.current,
     });
-  }, [banterMode, copyShareUrlForPayload, effectiveShowName]);
+    if (!created?.id) {
+      throw new Error("Could not create snapshot link.");
+    }
+    const url = `${window.location.origin}${window.location.pathname}?snapshot=${encodeURIComponent(created.id)}`;
+    setNotice("Snapshot link created.");
+    return url;
+  }, [banterMode, effectiveShowName]);
+
+  const handleStartLiveRoom = useCallback(async (): Promise<string | null> => {
+    setIsCreatingRoom(true);
+    try {
+      const portableTracks = sanitizePortableTracks(tracksRef.current);
+      const created = await createLiveRoomSmart({
+        showName: effectiveShowName,
+        banterMode,
+        tracks: portableTracks,
+        currentIndex: indexRef.current,
+        phase: phaseRef.current,
+        isPlaying: isPlayingRef.current,
+        currentTime: 0,
+        duration: 0,
+        turns: turnsRef.current,
+        activeTurnIndex: 0,
+        hosts: hostsRef.current,
+        settings: studioSettingsRef.current,
+        selectedPressings: selectedPressingsRef.current,
+      });
+      if (!created) {
+        setNotice("Could not start Live Room.");
+        return null;
+      }
+      setLiveRoomSession({ roomId: created.roomId, hostKey: created.hostKey });
+      setLiveListenerCount(created.state?.listenerCount ?? 1);
+      setNotice("Live Synced Room started.");
+      return created.roomId;
+    } catch {
+      setNotice("Could not start Live Room.");
+      return null;
+    } finally {
+      setIsCreatingRoom(false);
+    }
+  }, [banterMode, effectiveShowName]);
+
+  const handleStopLiveRoom = useCallback(() => {
+    try {
+      roomWsRef.current?.close();
+    } catch {
+      // Ignore
+    }
+    roomWsRef.current = null;
+    setLiveRoomSession(null);
+    setLiveListenerCount(0);
+    setNotice("Live Room ended.");
+  }, []);
+
+  const handleLeaveSyncedRoom = useCallback(() => {
+    try {
+      roomWsRef.current?.close();
+    } catch {
+      // Ignore
+    }
+    roomWsRef.current = null;
+    setTunedRoomId(null);
+    setLiveListenerCount(0);
+    if (typeof window !== "undefined") {
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.hash,
+      );
+    }
+    setNotice("Switched to local booth control.");
+  }, []);
+
+  const handleShareCurrentStation = useCallback(async () => {
+    setIsShareModalOpen(true);
+  }, []);
 
   const handleShareSavedStation = useCallback(
     async (station: SavedStation) => {
-      await copyShareUrlForPayload({
-        showName: station.showName,
-        banterMode: station.banterMode,
-        tracks: station.tracks,
-        hosts: station.hosts,
-        settings: station.settings,
-      });
+      try {
+        const created = await createStationSnapshotSmart({
+          showName: station.showName,
+          banterMode: station.banterMode,
+          tracks: sanitizePortableTracks(station.tracks),
+          hosts: station.hosts,
+          settings: station.settings,
+        });
+        if (!created?.id) {
+          setNotice("Could not create station share link.");
+          return;
+        }
+        const url = `${window.location.origin}${window.location.pathname}?snapshot=${encodeURIComponent(created.id)}`;
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(url);
+        }
+        setShareCopied(true);
+        setNotice(`Snapshot link for "${station.name}" copied to clipboard.`);
+        window.setTimeout(() => setShareCopied(false), 2400);
+      } catch {
+        setNotice("Could not create station share link.");
+      }
     },
-    [copyShareUrlForPayload],
+    [],
   );
 
   // Live song search for Pick Music quick input
@@ -4700,7 +5316,11 @@ export default function PopStudio() {
       if (
         isHostModalOpen ||
         isCustomizerOpen ||
-        isStationsModalOpen
+        isStationsModalOpen ||
+        isPressingPickerOpen ||
+        isJCardOpen ||
+        isCallInOpen ||
+        isShareModalOpen
       ) {
         return;
       }
@@ -4766,6 +5386,10 @@ export default function PopStudio() {
     isFullscreenShowcase,
     isHostModalOpen,
     isStationsModalOpen,
+    isPressingPickerOpen,
+    isJCardOpen,
+    isCallInOpen,
+    isShareModalOpen,
     studioView,
     toggleFullscreenShowcase,
     toggleLoop,
@@ -4796,6 +5420,9 @@ export default function PopStudio() {
         }
         return `${hostIntroSubject} wrapping up the show…`;
       }
+      if (breakKind === "station-id") {
+        return `Station ID · Checking clock & conditions…`;
+      }
       if (pauseStage === "pre") {
         return "Cueing the studio mics…";
       }
@@ -4807,9 +5434,13 @@ export default function PopStudio() {
         : "The hosts are getting their notes together…";
     }
     if (phase === "playing-break") {
+      if (activeCallIn) {
+        return `Caller On Air · ${activeCallIn.callerName}`;
+      }
       const label = isSolo ? `${hostA.name} on mic` : "Hosts talking";
       if (breakKind === "intro") return `${label} · Show Intro`;
       if (breakKind === "outro") return `${label} · Show Outro`;
+      if (breakKind === "station-id") return `${label} · Station ID`;
       return label;
     }
     if (phase === "playing-track") {
@@ -4834,6 +5465,7 @@ export default function PopStudio() {
     hostB.name,
     studioSettings.hostFormat,
     effectiveShowName,
+    activeCallIn,
   ]);
 
   const effectivePalette = useMemo(
@@ -4960,9 +5592,53 @@ export default function PopStudio() {
     }
   }, [effectivePalette]);
 
+  const resolvedDiscInfoByTrackId = useMemo(() => {
+    const out: Record<string, DiscArtInfo> = { ...discInfoByTrackId };
+    for (const [trackId, variant] of Object.entries(selectedPressings)) {
+      const base = discInfoByTrackId[trackId];
+      out[trackId] = {
+        discArtUrl: variant.artUrl ?? base?.discArtUrl ?? null,
+        vinylColorHex: variant.primaryHex,
+        vinylSecondaryHex: variant.secondaryHex,
+        splatterColors: variant.splatterColors ?? null,
+        splatterStyle: variant.splatterStyle ?? null,
+        isTranslucent: variant.isTranslucent,
+        vinylColorLabel: variant.label,
+        pressingType: variant.pressingType,
+        pressingFormat: variant.format,
+        source: base?.source ?? "discogs",
+        variants: base?.variants,
+      };
+    }
+    return out;
+  }, [discInfoByTrackId, selectedPressings]);
+
   const currentDiscInfo = currentTrack
-    ? discInfoByTrackId[currentTrack.id] ?? null
+    ? resolvedDiscInfoByTrackId[currentTrack.id] ?? null
     : null;
+
+  const cassetteSplit = useMemo(() => computeCassetteSplit(tracks), [tracks]);
+  const currentCassetteSide = getCassetteSideForIndex(currentIndex, tracks);
+
+  const chapterByTrackIndex = useMemo(
+    () => computeShowChapters(tracks),
+    [tracks],
+  );
+
+  const pendingCallInByTrackId = useMemo(() => {
+    const map = new Map<string, CallInNote>();
+    for (const note of callInQueue) {
+      if (!note.aired && note.targetTrackId !== "NEXT") {
+        map.set(note.targetTrackId, note);
+      }
+    }
+    return map;
+  }, [callInQueue]);
+
+  const nextQueuedCallIn = useMemo(
+    () => callInQueue.find((n) => !n.aired && n.targetTrackId === "NEXT") ?? null,
+    [callInQueue],
+  );
 
   const miniPlayerState: MiniBroadcastState = useMemo(() => {
     const liveLine =
@@ -4980,6 +5656,11 @@ export default function PopStudio() {
       vinylColorMode: studioSettings.vinylColorMode,
       discArtUrl: currentDiscInfo?.discArtUrl ?? null,
       vinylColorHex: currentDiscInfo?.vinylColorHex ?? null,
+      vinylSecondaryHex: currentDiscInfo?.vinylSecondaryHex ?? null,
+      splatterColors: currentDiscInfo?.splatterColors ?? null,
+      splatterStyle: currentDiscInfo?.splatterStyle ?? null,
+      isTranslucent: currentDiscInfo?.isTranslucent,
+      pressingType: currentDiscInfo?.pressingType ?? null,
       trackTitle: currentTrack?.title ?? effectiveShowName,
       trackArtist: currentTrack?.artist ?? "Ready on deck",
       trackAlbum: currentTrack?.album ?? "",
@@ -5018,6 +5699,11 @@ export default function PopStudio() {
     studioSettings.vinylColorMode,
     currentDiscInfo?.discArtUrl,
     currentDiscInfo?.vinylColorHex,
+    currentDiscInfo?.vinylSecondaryHex,
+    currentDiscInfo?.splatterColors,
+    currentDiscInfo?.splatterStyle,
+    currentDiscInfo?.isTranslucent,
+    currentDiscInfo?.pressingType,
     currentTrack,
     hasArt,
     currentIndex,
@@ -5252,7 +5938,13 @@ export default function PopStudio() {
       miniPlayerState.liveLine ?? "",
       miniPlayerState.statusText,
       miniPlayerState.palette.accent,
-      miniPlayerState.discArtUrl ?? "",
+      miniPlayerState.vinylColorHex ?? "",
+      miniPlayerState.vinylSecondaryHex ?? "",
+      miniPlayerState.pressingType ?? "",
+      (miniPlayerState.splatterColors ?? []).join(","),
+      miniPlayerState.splatterStyle ?? "",
+      miniPlayerState.isTranslucent ? "1" : "0",
+      miniPlayerState.trackArt ?? "",
     ].join("|");
 
     const now = Date.now();
@@ -5620,6 +6312,43 @@ export default function PopStudio() {
             : "relative z-10 flex-1 max-w-[1160px] w-full mx-auto px-4 sm:px-8 py-6 sm:py-8 pb-24"
         }
       >
+        {studioView === "booth" && (tunedRoomId !== null || liveRoomSession !== null) && (
+          <div className="mb-4 px-4 py-2 rounded-2xl liquid-glass-surface flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"
+              />
+              <span className="font-semibold text-[var(--ps-ink)] truncate">
+                {tunedRoomId !== null ? "Live Synced Room" : "Broadcasting Live"}
+              </span>
+              <span className="text-[var(--ps-muted)] font-mono tabular-nums whitespace-nowrap">
+                · {liveListenerCount} {liveListenerCount === 1 ? "listening" : "listening"}
+              </span>
+            </div>
+            {tunedRoomId !== null ? (
+              <button
+                type="button"
+                onClick={handleLeaveSyncedRoom}
+                className="px-3 py-1 rounded-full liquid-glass-control text-[11px] font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+              >
+                Leave &amp; Keep
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  vinylSfx.playSoftSwitch();
+                  setIsShareModalOpen(true);
+                }}
+                className="px-3 py-1 rounded-full liquid-glass-control text-[11px] font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+              >
+                Room Link
+              </button>
+            )}
+          </div>
+        )}
+
         <AnimatePresence mode="wait">
           {studioView === "start" ? (
             <StartExperience
@@ -6591,7 +7320,7 @@ export default function PopStudio() {
                     deckMode={studioSettings.deckMode}
                     onChangeDeckMode={handleChangeDeckMode}
                     vinylColorMode={studioSettings.vinylColorMode}
-                    discInfo={currentTrack ? discInfoByTrackId[currentTrack.id] ?? null : null}
+                    discInfo={currentDiscInfo}
                     currentTrack={currentTrack}
                     tracks={tracks}
                     currentIndex={currentIndex}
@@ -6621,6 +7350,16 @@ export default function PopStudio() {
                     duration={duration}
                     progressPercent={progressPercent}
                     prefersReducedMotion={Boolean(prefersReducedMotion)}
+                    cassetteSide={currentCassetteSide}
+                    isFlippingTape={isFlippingTape}
+                    onOpenPressingPicker={() => {
+                      vinylSfx.playSoftSwitch();
+                      setIsPressingPickerOpen(true);
+                    }}
+                    onOpenJCard={() => {
+                      vinylSfx.playSoftSwitch();
+                      setIsJCardOpen(true);
+                    }}
                     onTogglePlayPause={() => void handleTogglePlayPause()}
                     onSkip={handleSkip}
                     onJumpToTrack={handleJumpToTrack}
@@ -6912,7 +7651,7 @@ export default function PopStudio() {
                   aria-label="Host transcript"
                   className="p-5 sm:p-6 flex flex-col flex-1 min-h-[240px]"
                 >
-                  <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--ps-border)]">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--ps-border)]">
                     <div className="min-w-0">
                       <h2 className="font-display text-sm font-semibold text-[var(--ps-ink)]">
                         Liner Notes
@@ -6922,24 +7661,77 @@ export default function PopStudio() {
                           ? `Show Intro · ${effectiveShowName}`
                           : breakKind === "outro" && turns.length > 0
                             ? `Show Outro · ${effectiveShowName}`
-                            : isDeepDive
-                              ? `Deep Dive · ${effectiveShowName}`
-                              : effectiveShowName}
+                            : breakKind === "station-id" && turns.length > 0
+                              ? `Station ID · ${effectiveShowName}`
+                              : isDeepDive
+                                ? `Deep Dive · ${effectiveShowName}`
+                                : effectiveShowName}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        vinylSfx.playSoftSwitch();
-                        setIsHostModalOpen(true);
-                      }}
-                      className="px-3 py-1 rounded-full liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
-                    >
-                      Hosts
-                    </button>
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          vinylSfx.playSoftSwitch();
+                          setIsCallInOpen(true);
+                        }}
+                        title="Record or upload a live listener call-in"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                      >
+                        <Mic className="w-3 h-3 text-[var(--ps-muted)]" aria-hidden="true" />
+                        <span>Call In</span>
+                      </button>
+                      {portableTrackCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            vinylSfx.playSoftSwitch();
+                            setIsShareModalOpen(true);
+                          }}
+                          title="Share live room or snapshot link"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                        >
+                          <Share2 className="w-3 h-3 text-[var(--ps-muted)]" aria-hidden="true" />
+                          <span>Share</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          vinylSfx.playSoftSwitch();
+                          setIsHostModalOpen(true);
+                        }}
+                        className="px-2.5 py-1 rounded-full liquid-glass-control text-[11px] font-medium text-[var(--ps-ink)] whitespace-nowrap shrink-0"
+                      >
+                        Hosts
+                      </button>
+                    </div>
                   </div>
 
                   <div className="mt-3.5 max-h-[250px] overflow-y-auto studio-scroll space-y-3 pr-1">
+                    {activeCallIn && (
+                      <div className="rounded-2xl bento-pink px-3.5 py-2.5 text-xs space-y-1">
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <PhoneCall className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Caller On Air · {activeCallIn.callerName}</span>
+                        </div>
+                        {activeCallIn.transcript && (
+                          <p className="opacity-85 leading-relaxed">
+                            &ldquo;{activeCallIn.transcript}&rdquo;
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {!activeCallIn && nextQueuedCallIn && (
+                      <div className="rounded-2xl liquid-glass-subtle px-3 py-2 text-[11px] text-[var(--ps-muted)] flex items-center gap-1.5">
+                        <PhoneCall className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          Queued Call-In: {nextQueuedCallIn.callerName} · Airing next break
+                        </span>
+                      </div>
+                    )}
+
                     {ttsNotice && (
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs rounded-2xl liquid-glass-subtle px-3 py-2 text-[var(--ps-muted)]">
                         <span>{ttsNotice}</span>
@@ -7235,6 +8027,12 @@ export default function PopStudio() {
                           track,
                           studioSettings.youtubeFullSongs,
                         );
+                        const chapter = chapterByTrackIndex.get(idx);
+                        const isSideBStart =
+                          studioSettings.deckMode === "cassette" &&
+                          cassetteSplit.sideB.length > 0 &&
+                          idx === cassetteSplit.splitIndex;
+                        const queuedCallIn = pendingCallInByTrackId.get(track.id);
                         return (
                           <motion.li
                             key={track.id}
@@ -7245,6 +8043,18 @@ export default function PopStudio() {
                               damping: 28,
                             }}
                           >
+                            {isSideBStart && (
+                              <div className="pt-2 pb-1 px-1 flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-[var(--ps-muted)] border-b border-[var(--ps-border)]">
+                                <span>Side B</span>
+                                <span>{cassetteSplit.sideB.length} tracks</span>
+                              </div>
+                            )}
+                            {chapter && (
+                              <div className="pt-2 pb-1 px-1 flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-[var(--ps-muted)] border-b border-[var(--ps-border)]">
+                                <span>{chapter.label}</span>
+                                <span>{chapter.timeLabel}</span>
+                              </div>
+                            )}
                             <button
                               type="button"
                               disabled={!playable}
@@ -7281,6 +8091,9 @@ export default function PopStudio() {
                                   {track.artist}
                                   {track.requestNote
                                     ? ` · Req: ${track.requestNote}`
+                                    : ""}
+                                  {queuedCallIn
+                                    ? ` · Call-In: ${queuedCallIn.callerName}`
                                     : ""}
                                   {!playable ? " · No preview" : ""}
                                 </p>
@@ -7519,6 +8332,57 @@ export default function PopStudio() {
         onDeleteStation={handleDeleteSavedStation}
       />
 
+      <PressingPickerModal
+        open={isPressingPickerOpen}
+        track={currentTrack}
+        discInfo={currentDiscInfo as DiscArtMetadata | null}
+        selectedVariant={currentTrack ? selectedPressings[currentTrack.id] ?? null : null}
+        onClose={() => setIsPressingPickerOpen(false)}
+        onSelectVariant={(variant) => {
+          if (currentTrack) handleSelectPressing(currentTrack.id, variant);
+        }}
+        onResetAuto={() => {
+          if (currentTrack) handleResetPressing(currentTrack.id);
+        }}
+      />
+
+      <CassetteJCardModal
+        open={isJCardOpen}
+        stationName={effectiveShowName}
+        stationFrequency={studioSettings.stationFrequency || "98.4 FM"}
+        linerNote={jCardLinerNote}
+        hostNames={
+          studioSettings.hostFormat === "solo"
+            ? hostA.name
+            : `${hostA.name} & ${hostB.name}`
+        }
+        tracks={tracks}
+        palette={effectivePalette}
+        coverArtUrl={hasArt && currentTrack?.art ? currentTrack.art : null}
+        onChangeLinerNote={setJCardLinerNote}
+        onClose={() => setIsJCardOpen(false)}
+      />
+
+      <CallInModal
+        open={isCallInOpen}
+        upcomingTracks={upNextTracks}
+        onClose={() => setIsCallInOpen(false)}
+        onQueueCallIn={handleQueueCallIn}
+      />
+
+      <ShareRoomModal
+        open={isShareModalOpen}
+        showName={effectiveShowName}
+        portableTrackCount={portableTrackCount}
+        liveRoomId={liveRoomSession?.roomId ?? null}
+        liveListenerCount={liveListenerCount}
+        isCreatingRoom={isCreatingRoom}
+        onStartLiveRoom={handleStartLiveRoom}
+        onStopLiveRoom={handleStopLiveRoom}
+        onCreateSnapshotLink={handleCreateSnapshotLink}
+        onClose={() => setIsShareModalOpen(false)}
+      />
+
       {detachMode === "pip" &&
         pipContainer &&
         createPortal(
@@ -7584,6 +8448,16 @@ export default function PopStudio() {
         statusLine={isFetchingAutoDj ? "Auto-DJ is picking the next wave of tracks…" : notice ?? statusLine}
         isMuted={isMuted}
         prefersReducedMotion={Boolean(prefersReducedMotion)}
+        cassetteSide={currentCassetteSide}
+        isFlippingTape={isFlippingTape}
+        onOpenPressingPicker={() => {
+          vinylSfx.playSoftSwitch();
+          setIsPressingPickerOpen(true);
+        }}
+        onOpenJCard={() => {
+          vinylSfx.playSoftSwitch();
+          setIsJCardOpen(true);
+        }}
         onTogglePlayPause={() => void handleTogglePlayPause()}
         onPreviousTrack={handlePreviousTrack}
         onSkip={handleSkip}

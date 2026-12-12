@@ -30,6 +30,7 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   sfxChimeEnabled: true,
   sfxNeedleEnabled: true,
   youtubeFullSongs: true,
+  localWeatherInBreaks: true,
 };
 
 export const VINYL_COLOR_OPTIONS: Array<{
@@ -37,8 +38,10 @@ export const VINYL_COLOR_OPTIONS: Array<{
   label: string;
   swatch: string;
 }> = [
-  { id: "auto", label: "Auto (Colored Pressing First)", swatch: "linear-gradient(135deg,#1A1625 45%,#F59E0B 55%)" },
-  { id: "album", label: "Album-Matched", swatch: "linear-gradient(135deg,#FFC59E,#C4B5FD,#7CDAC0)" },
+  { id: "auto", label: "Auto (Special > Color > Cover)", swatch: "linear-gradient(135deg,#38BDF8 0%,#EC4899 48%,#F59E0B 100%)" },
+  { id: "liquid", label: "Liquid-Filled", swatch: "radial-gradient(circle at 35% 35%,#E0F2FE 0%,#38BDF8 55%,#0284C7 100%)" },
+  { id: "splatter", label: "Splatter Vinyl", swatch: "radial-gradient(circle,#DB2777 18%,#E2E8F0 20%,#E2E8F0 60%,#38BDF8 100%)" },
+  { id: "album", label: "Cover-Matched", swatch: "linear-gradient(135deg,#FFC59E,#C4B5FD,#7CDAC0)" },
   { id: "black", label: "Classic Black", swatch: "#17131F" },
   { id: "ruby", label: "Ruby Red", swatch: "#9F1239" },
   { id: "cobalt", label: "Cobalt Blue", swatch: "#1D4ED8" },
@@ -219,6 +222,8 @@ const VALID_VINYL_COLORS = new Set<VinylColorMode>([
   "auto",
   "black",
   "album",
+  "liquid",
+  "splatter",
   "ruby",
   "cobalt",
   "mint",
@@ -317,6 +322,7 @@ export function sanitizeStudioSettings(raw: unknown): StudioSettings {
       typeof input.youtubeFullSongs === "boolean"
         ? input.youtubeFullSongs
         : DEFAULT_STUDIO_SETTINGS.youtubeFullSongs,
+    localWeatherInBreaks: true,
   };
 }
 

@@ -5,10 +5,13 @@ import type {
   BreakKind,
   BreakResponse,
   BreakSource,
+  ClockWeatherContext,
   HostDuo,
   HostFormat,
   HostPersona,
+  LiveRoomState,
   PlaylistResponse,
+  ShareSnapshotPayload,
   Track,
   TransitionBridgeContext,
 } from "../types";
@@ -567,7 +570,12 @@ export async function generateBreakSmart(payload: {
   stationFrequency?: string;
   stationTagline?: string;
   nonce?: string;
+  broadcastSeed?: string;
+  earlierTracks?: Array<{ title: string; artist: string }>;
   bridgeContext?: TransitionBridgeContext | null;
+  callInNote?: { callerName: string; transcript: string } | null;
+  clockContext?: ClockWeatherContext | null;
+  isStationId?: boolean;
 }): Promise<BreakResponse | null> {
   if (hasBackendApi()) {
     try {
@@ -589,6 +597,111 @@ export async function generateBreakSmart(payload: {
   const focusTrack = payload.kind === "outro" ? payload.prev : payload.next;
   const wikiFact = await fetchWikiSnippetDirect(focusTrack);
   return buildDirectDeviceBreak(payload, wikiFact);
+}
+
+export async function transcribeCallInSmart(
+  audioBase64: string,
+  mimeType: string,
+): Promise<{ transcript: string; error?: string }> {
+  if (!hasBackendApi()) {
+    return { transcript: "" };
+  }
+  try {
+    const res = await fetch(apiUrl("/api/transcribe-callin"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ audioBase64, mimeType }),
+    });
+    if (!res.ok) {
+      return { transcript: "" };
+    }
+    const data = (await res.json()) as { transcript?: string; error?: string };
+    return {
+      transcript: typeof data.transcript === "string" ? data.transcript : "",
+      ...(data.error ? { error: data.error } : {}),
+    };
+  } catch {
+    return { transcript: "" };
+  }
+}
+
+export async function createStationSnapshotSmart(
+  payload: ShareSnapshotPayload,
+): Promise<{ id: string } | null> {
+  if (!hasBackendApi()) return null;
+  try {
+    const res = await fetch(apiUrl("/api/snapshots"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { id?: string };
+    return typeof data.id === "string" && data.id ? { id: data.id } : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchStationSnapshotSmart(
+  id: string,
+): Promise<ShareSnapshotPayload | null> {
+  if (!hasBackendApi() || !id.trim()) return null;
+  try {
+    const res = await fetch(apiUrl(`/api/snapshots/${encodeURIComponent(id.trim())}`));
+    if (!res.ok) return null;
+    return (await res.json()) as ShareSnapshotPayload;
+  } catch {
+    return null;
+  }
+}
+
+export async function createLiveRoomSmart(
+  initialState: Omit<LiveRoomState, "roomId" | "listenerCount" | "updatedAt">,
+): Promise<{ roomId: string; hostKey: string; state: LiveRoomState } | null> {
+  if (!hasBackendApi()) return null;
+  try {
+    const res = await fetch(apiUrl("/api/rooms"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(initialState),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as {
+      roomId: string;
+      hostKey: string;
+      state: LiveRoomState;
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchLiveRoomSmart(
+  roomId: string,
+): Promise<LiveRoomState | null> {
+  if (!hasBackendApi() || !roomId.trim()) return null;
+  try {
+    const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId.trim())}`));
+    if (!res.ok) return null;
+    return (await res.json()) as LiveRoomState;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveWebSocketUrl(wsPath = "/ws/room"): string {
+  const configured = getApiBaseUrl();
+  if (configured) {
+    const url = new URL(configured);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.pathname = wsPath;
+    url.search = "";
+    return url.toString();
+  }
+  const loc = window.location;
+  const proto = loc.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${loc.host}${wsPath}`;
 }
 
 export async function lookupYoutubeMatchSmart(

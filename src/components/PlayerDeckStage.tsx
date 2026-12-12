@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   CassetteTape,
@@ -12,22 +12,36 @@ import {
   SkipForward,
 } from "lucide-react";
 import type { AlbumPalette } from "../lib/albumPalette";
+import {
+  buildSplatterVisuals,
+  hexToRgba,
+  resolveVinylAppearance,
+} from "../lib/vinylAppearance";
 import type {
   BanterTurn,
   HostDuo,
   HostFormat,
   PlaybackPhase,
   PlayerDeckMode,
+  PressingVariant,
   Track,
   VinylColorMode,
+  VinylPressingType,
+  VinylSplatterStyle,
 } from "../types";
 
 export interface DiscArtInfo {
   discArtUrl: string | null;
   vinylColorHex: string | null;
+  vinylSecondaryHex?: string | null;
+  splatterColors?: string[] | null;
+  splatterStyle?: VinylSplatterStyle | null;
+  isTranslucent?: boolean;
   vinylColorLabel: string | null;
+  pressingType?: VinylPressingType | null;
   pressingFormat: string | null;
-  source: "discogs" | "musicbrainz" | null;
+  source: "discogs" | "musicbrainz" | "web-search" | null;
+  variants?: PressingVariant[];
 }
 
 interface PlayerDeckStageProps {
@@ -70,6 +84,10 @@ interface PlayerDeckStageProps {
   stageScale?: number;
   stageHeightPx?: number;
   onEnterFullscreen?: () => void;
+  cassetteSide?: "A" | "B";
+  isFlippingTape?: boolean;
+  onOpenPressingPicker?: () => void;
+  onOpenJCard?: () => void;
 }
 
 function formatSec(seconds: number): string {
@@ -79,89 +97,7 @@ function formatSec(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
-function isLightHexColor(hex: string): boolean {
-  const clean = hex.replace("#", "");
-  if (clean.length !== 6) return false;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  if ([r, g, b].some(Number.isNaN)) return false;
-  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
-  return luminance >= 165;
-}
 
-function resolveVinylAppearance(
-  mode: VinylColorMode,
-  discInfo: DiscArtInfo | null,
-  palette: AlbumPalette,
-): {
-  baseColor: string;
-  label: string;
-  isLight: boolean;
-  isClear: boolean;
-} {
-  if (mode === "black") {
-    return {
-      baseColor: "#16121F",
-      label: "Classic Black 180g",
-      isLight: false,
-      isClear: false,
-    };
-  }
-  if (mode === "album") {
-    const baseColor = palette.eqMid || "#8B5CF6";
-    return {
-      baseColor,
-      label: "Album-Matched Pressing",
-      isLight: isLightHexColor(baseColor),
-      isClear: false,
-    };
-  }
-  if (mode === "ruby") {
-    return { baseColor: "#9F1239", label: "Ruby Red Vinyl", isLight: false, isClear: false };
-  }
-  if (mode === "cobalt") {
-    return { baseColor: "#1D4ED8", label: "Cobalt Blue Vinyl", isLight: false, isClear: false };
-  }
-  if (mode === "mint") {
-    return { baseColor: "#0F766E", label: "Emerald Mint Vinyl", isLight: false, isClear: false };
-  }
-  if (mode === "amber") {
-    return { baseColor: "#B45309", label: "Gold Amber Vinyl", isLight: false, isClear: false };
-  }
-  if (mode === "cream") {
-    return { baseColor: "#EAE0CC", label: "Bone Cream Vinyl", isLight: true, isClear: false };
-  }
-  if (mode === "clear") {
-    return { baseColor: "#CFE2F4", label: "Crystal Clear Vinyl", isLight: true, isClear: true };
-  }
-
-  // "auto": prioritize colored pressing from Discogs / MusicBrainz whenever available, else classic black
-  if (discInfo?.vinylColorHex) {
-    const hex = discInfo.vinylColorHex.toUpperCase();
-    const isClear = hex === "#C9DDF2";
-    const isLight = isClear || isLightHexColor(hex);
-    return {
-      baseColor: hex,
-      label: discInfo.vinylColorLabel || "Colored Pressing",
-      isLight,
-      isClear,
-    };
-  }
-
-  const rawPressing = discInfo?.pressingFormat?.trim() || "";
-  const safeVinylPressing =
-    rawPressing && !/\b(cd|compact\s*disc|cassette|tape)\b/i.test(rawPressing)
-      ? rawPressing
-      : "33⅓ RPM Vinyl";
-
-  return {
-    baseColor: "#16121F",
-    label: safeVinylPressing,
-    isLight: false,
-    isClear: false,
-  };
-}
 
 const DECK_OPTIONS: Array<{
   id: PlayerDeckMode;
@@ -213,6 +149,10 @@ export default function PlayerDeckStage({
   stageScale,
   stageHeightPx,
   onEnterFullscreen,
+  cassetteSide = "A",
+  isFlippingTape = false,
+  onOpenPressingPicker,
+  onOpenJCard,
 }: PlayerDeckStageProps) {
   const isStage = variant === "stage";
   const safeProgress = Number.isFinite(progressPercent)
@@ -232,46 +172,55 @@ export default function PlayerDeckStage({
       ? 7.5 + (safeProgress / 100) * 14
       : 8.5
     : -10;
-  const [discArtFailed, setDiscArtFailed] = useState(false);
-
-  useEffect(() => {
-    setDiscArtFailed(false);
-  }, [currentTrack?.id, discInfo?.discArtUrl]);
-
   const vinylAppearance = useMemo(
     () => resolveVinylAppearance(vinylColorMode, discInfo, palette),
     [vinylColorMode, discInfo, palette],
   );
 
-  const effectiveDiscArt =
-    !discArtFailed && discInfo?.discArtUrl
-      ? discInfo.discArtUrl
-      : hasArt && currentTrack?.art
-        ? currentTrack.art
-        : null;
+  const splatterVisuals = useMemo(
+    () =>
+      vinylAppearance.pressingKind === "splatter"
+        ? buildSplatterVisuals(
+            vinylAppearance.splatterColors,
+            vinylAppearance.splatterStyle,
+            vinylAppearance.seedKey,
+          )
+        : null,
+    [
+      vinylAppearance.pressingKind,
+      vinylAppearance.splatterColors,
+      vinylAppearance.splatterStyle,
+      vinylAppearance.seedKey,
+    ],
+  );
+
+  const cleanAlbumArt =
+    hasArt && currentTrack?.art && !failedArtIds[currentTrack.id]
+      ? currentTrack.art
+      : null;
 
   const isColoredVinyl =
-    vinylAppearance.baseColor !== "#16121F";
+    vinylAppearance.pressingKind !== "black";
 
   const vinylSurfaceStyle: React.CSSProperties | undefined = isColoredVinyl
     ? {
         background: `
           radial-gradient(
             circle at center,
-            rgba(0,0,0,0.16) 36%,
-            rgba(255,255,255,0.14) 39%,
-            rgba(0,0,0,0.22) 41.5%,
+            rgba(0,0,0,0.14) 36%,
+            rgba(255,255,255,0.18) 39%,
+            rgba(0,0,0,0.18) 41.5%,
             transparent 42%,
             transparent 56%,
-            rgba(0,0,0,0.18) 56.8%,
+            rgba(0,0,0,0.14) 56.8%,
             transparent 57.6%,
             transparent 74%,
-            rgba(0,0,0,0.18) 74.8%,
+            rgba(0,0,0,0.14) 74.8%,
             transparent 75.6%,
             transparent 93.5%,
-            rgba(0,0,0,0.25) 95.5%,
-            rgba(255,255,255,0.28) 98.5%,
-            rgba(0,0,0,0.32) 100%
+            rgba(0,0,0,0.2) 95.5%,
+            rgba(255,255,255,0.34) 98.5%,
+            rgba(0,0,0,0.22) 100%
           ),
           repeating-radial-gradient(
             circle at center,
@@ -280,9 +229,19 @@ export default function PlayerDeckStage({
             transparent 0.7px,
             transparent 2.2px
           ),
-          ${vinylAppearance.isClear ? "rgba(210, 230, 248, 0.62)" : vinylAppearance.baseColor}
+          ${
+            vinylAppearance.isTranslucent
+              ? hexToRgba(
+                  vinylAppearance.baseColor,
+                  vinylAppearance.translucentAlpha,
+                )
+              : vinylAppearance.baseColor
+          }
         `,
-        backdropFilter: vinylAppearance.isClear ? "blur(6px)" : undefined,
+        backdropFilter: vinylAppearance.isTranslucent ? "blur(1.2px)" : undefined,
+        boxShadow: vinylAppearance.isTranslucent
+          ? "inset 0 0 0 1.5px rgba(255,255,255,0.52), inset 0 0 14px rgba(255,255,255,0.22), 0 16px 34px rgba(18,12,28,0.3)"
+          : undefined,
       }
     : undefined;
 
@@ -324,16 +283,49 @@ export default function PlayerDeckStage({
           </div>
 
           <div className="flex items-center gap-1.5 min-w-0">
-            {deckMode === "vinyl" && (
-              <span className="text-[11px] font-medium text-[var(--ps-muted)] truncate max-w-[96px]">
-                {vinylAppearance.label}
-                {discInfo?.source === "discogs" ? " · Discogs" : ""}
-              </span>
-            )}
+            {deckMode === "vinyl" &&
+              (onOpenPressingPicker ? (
+                <button
+                  type="button"
+                  onClick={onOpenPressingPicker}
+                  title={`${vinylAppearance.label} — click to browse & switch pressings`}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ps-muted)] hover:text-[var(--ps-ink)] underline decoration-dotted underline-offset-4 truncate max-w-[180px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)] rounded-sm"
+                >
+                  <Disc3 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {vinylAppearance.label}
+                    {(discInfo?.variants?.length ?? 0) > 1
+                      ? ` · ${discInfo?.variants?.length}`
+                      : discInfo?.source === "discogs"
+                        ? " · Discogs"
+                        : ""}
+                  </span>
+                </button>
+              ) : (
+                <span
+                  title={vinylAppearance.label}
+                  className="text-[11px] font-medium text-[var(--ps-muted)] truncate max-w-[144px]"
+                >
+                  {vinylAppearance.label}
+                  {discInfo?.source === "discogs" ? " · Discogs" : ""}
+                </span>
+              ))}
             {deckMode === "cassette" && (
-              <span className="text-[11px] font-mono tabular-nums text-[var(--ps-muted)] truncate">
-                TYPE II · {activeTrackNum}/{totalTrackNum}
-              </span>
+              <>
+                <span className="text-[11px] font-mono tabular-nums text-[var(--ps-muted)] truncate">
+                  SIDE {cassetteSide} · {activeTrackNum}/{totalTrackNum}
+                </span>
+                {onOpenJCard && (
+                  <button
+                    type="button"
+                    onClick={onOpenJCard}
+                    title="Open custom folded cassette J-Card liner sheet"
+                    className="inline-flex items-center px-2.5 py-1 rounded-full liquid-glass-control text-[11px] font-semibold text-[var(--ps-ink)] whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ps-accent)]"
+                  >
+                    J-Card
+                  </button>
+                )}
+              </>
             )}
             {deckMode === "cd" && (
               <span className="text-[11px] font-mono tabular-nums text-[var(--ps-muted)] truncate">
@@ -465,24 +457,222 @@ export default function PlayerDeckStage({
               >
                 <div className="absolute -inset-1 rounded-full turntable-platter-rim opacity-90 border border-white/75 shadow-md" />
 
+                {/* Cute Blurred Album-Art Halo Slipmat peeking beneath translucent / liquid / clear-splatter vinyl */}
+                {vinylAppearance.isTranslucent && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-[2px] rounded-full overflow-hidden"
+                    style={{
+                      background: `radial-gradient(circle at 42% 38%, ${palette.progressFrom} 0%, ${palette.accent} 52%, ${palette.accent2} 100%)`,
+                    }}
+                  >
+                    {cleanAlbumArt && (
+                      <img
+                        src={cleanAlbumArt}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover blur-md scale-125 saturate-150 brightness-110 opacity-90"
+                      />
+                    )}
+                    {/* Warm halo glow & felt slipmat rings */}
+                    <div
+                      className="absolute inset-0 rounded-full"
+                      style={{
+                        background:
+                          "radial-gradient(circle at center, rgba(255,250,244,0.46) 24%, rgba(255,244,232,0.16) 54%, rgba(24,18,38,0.18) 96%)",
+                      }}
+                    />
+                    <svg
+                      viewBox="0 0 200 200"
+                      className="absolute inset-0 w-full h-full"
+                      aria-hidden="true"
+                    >
+                      <circle
+                        cx="100"
+                        cy="100"
+                        r="86"
+                        fill="none"
+                        stroke="rgba(255,255,255,0.42)"
+                        strokeWidth="0.9"
+                        strokeDasharray="4 4"
+                      />
+                      <circle
+                        cx="100"
+                        cy="100"
+                        r="62"
+                        fill="none"
+                        stroke="rgba(255,255,255,0.32)"
+                        strokeWidth="0.8"
+                      />
+                      {/* Cute slipmat 4-point star sparkles & crescent glints visible through translucent resin */}
+                      <path
+                        d="M 52 50 L 54.4 56.6 L 61 59 L 54.4 61.4 L 52 68 L 49.6 61.4 L 43 59 L 49.6 56.6 Z"
+                        fill="#FFFFFF"
+                        opacity="0.82"
+                      />
+                      <path
+                        d="M 150 62 L 151.7 66.8 L 156.5 68.5 L 151.7 70.2 L 150 75 L 148.3 70.2 L 143.5 68.5 L 148.3 66.8 Z"
+                        fill="#FFF8DC"
+                        opacity="0.78"
+                      />
+                      <path
+                        d="M 136 138 L 138 143.5 L 143.5 145.5 L 138 147.5 L 136 153 L 134 147.5 L 128.5 145.5 L 134 143.5 Z"
+                        fill="#FFFFFF"
+                        opacity="0.8"
+                      />
+                      <path
+                        d="M 58 134 A 6.5 6.5 0 1 0 66.5 143.5 A 5.2 5.2 0 1 1 58 134 Z"
+                        fill="#FFFDF5"
+                        opacity="0.76"
+                      />
+                      <circle cx="98" cy="30" r="2.4" fill="#FFFFFF" opacity="0.72" />
+                      <circle cx="164" cy="108" r="2" fill="#FFFFFF" opacity="0.68" />
+                      <circle cx="34" cy="98" r="2.2" fill="#FFF8E7" opacity="0.68" />
+                      <circle cx="96" cy="166" r="2.6" fill="#FFFFFF" opacity="0.72" />
+                    </svg>
+                  </div>
+                )}
+
                 <div
                   style={vinylSurfaceStyle}
-                  className={`relative w-full h-full rounded-full vinyl-disc-realistic vinyl-rotor flex items-center justify-center ${
+                  className={`relative w-full h-full rounded-full vinyl-disc-realistic vinyl-rotor overflow-hidden flex items-center justify-center ${
                     isRecordSpinning ? "" : "is-paused"
                   }`}
                 >
-                  <div className="w-[78px] h-[78px] sm:w-[96px] sm:h-[96px] rounded-full border-[3px] border-white/85 overflow-hidden bg-gradient-to-br from-[var(--ps-accent)] via-[var(--ps-accent-2)] to-[var(--ps-progress-to)] flex items-center justify-center relative shadow-[inset_0_0_0_1px_rgba(33,25,48,0.25)]">
-                    {effectiveDiscArt && (
+                  {/* Liquid-Filled Vinyl Fluid Chamber */}
+                  {vinylAppearance.pressingKind === "liquid" && (() => {
+                    const fluidColor = vinylAppearance.secondaryColor || "#38BDF8";
+                    return (
+                      <>
+                        <div
+                          className={`pointer-events-none absolute inset-[6px] rounded-full overflow-hidden ${
+                            isRecordSpinning ? "liquid-vinyl-fluid" : "liquid-vinyl-fluid is-paused"
+                          }`}
+                        >
+                          <svg
+                            viewBox="0 0 200 200"
+                            className="w-full h-full"
+                            aria-hidden="true"
+                          >
+                            <defs>
+                              <radialGradient id="liquidPocketGrad" cx="42%" cy="38%" r="65%">
+                                <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
+                                <stop offset="45%" stopColor={fluidColor} stopOpacity="0.72" />
+                                <stop offset="100%" stopColor={fluidColor} stopOpacity="0.86" />
+                              </radialGradient>
+                            </defs>
+                            <path
+                              d="M 18 106 C 30 58, 86 24, 134 42 C 174 56, 188 102, 168 142 C 148 182, 92 186, 52 166 C 24 152, 10 132, 18 106 Z"
+                              fill="url(#liquidPocketGrad)"
+                              opacity="0.68"
+                            />
+                            <path
+                              d="M 42 54 C 76 34, 138 46, 156 84 C 172 118, 138 164, 94 162 C 56 160, 26 112, 42 54 Z"
+                              fill={fluidColor}
+                              opacity="0.34"
+                            />
+                            <circle cx="52" cy="64" r="5" fill="#FFFFFF" opacity="0.55" />
+                            <circle cx="144" cy="72" r="3.5" fill="#FFFFFF" opacity="0.5" />
+                            <circle cx="136" cy="146" r="6" fill="#FFFFFF" opacity="0.42" />
+                            <circle cx="64" cy="138" r="3" fill="#FFFFFF" opacity="0.6" />
+                            <circle cx="102" cy="40" r="2.6" fill="#FFFFFF" opacity="0.55" />
+                          </svg>
+                        </div>
+                        <div className="pointer-events-none absolute inset-0 rounded-full vinyl-grooves-overlay" />
+                      </>
+                    );
+                  })()}
+
+                  {/* Discogs-Faithful Splatter Vinyl Layer */}
+                  {vinylAppearance.pressingKind === "splatter" && splatterVisuals && (
+                    <>
+                      <svg
+                        viewBox="0 0 200 200"
+                        className="pointer-events-none absolute inset-0 w-full h-full"
+                        aria-hidden="true"
+                      >
+                        {splatterVisuals.hasCenterStarburstHalo && (
+                          <>
+                            <defs>
+                              <radialGradient
+                                id={`splatHub-${vinylAppearance.seedKey}`}
+                                cx="50%"
+                                cy="50%"
+                                r="50%"
+                              >
+                                <stop
+                                  offset="26%"
+                                  stopColor={splatterVisuals.starburstHaloColor}
+                                  stopOpacity="0.68"
+                                />
+                                <stop
+                                  offset="58%"
+                                  stopColor={splatterVisuals.starburstHaloColor}
+                                  stopOpacity="0.18"
+                                />
+                                <stop
+                                  offset="100%"
+                                  stopColor={splatterVisuals.starburstHaloColor}
+                                  stopOpacity="0"
+                                />
+                              </radialGradient>
+                            </defs>
+                            <circle
+                              cx="100"
+                              cy="100"
+                              r="92"
+                              fill={`url(#splatHub-${vinylAppearance.seedKey})`}
+                            />
+                          </>
+                        )}
+                        {splatterVisuals.filaments.map((f) => (
+                          <path
+                            key={f.id}
+                            d={f.d}
+                            fill={f.color}
+                            opacity={f.opacity}
+                          />
+                        ))}
+                        {splatterVisuals.blobs.map((b) => (
+                          <ellipse
+                            key={b.id}
+                            cx={b.cx}
+                            cy={b.cy}
+                            rx={b.rx}
+                            ry={b.ry}
+                            transform={`rotate(${b.rotate} ${b.cx} ${b.cy})`}
+                            fill={b.color}
+                            opacity={b.opacity}
+                          />
+                        ))}
+                      </svg>
+                      <div className="pointer-events-none absolute inset-0 rounded-full vinyl-grooves-overlay" />
+                    </>
+                  )}
+
+                  {/* Center Label / Spindle — Always Softly Blurred Album Cover */}
+                  <div className="relative z-10 w-[78px] h-[78px] sm:w-[96px] sm:h-[96px] rounded-full border-[3px] border-white/85 overflow-hidden bg-gradient-to-br from-[var(--ps-accent)] via-[var(--ps-accent-2)] to-[var(--ps-progress-to)] flex items-center justify-center shadow-[inset_0_0_0_1px_rgba(33,25,48,0.25)]">
+                    {cleanAlbumArt && (
                       <img
-                        src={effectiveDiscArt}
+                        src={cleanAlbumArt}
                         alt=""
                         referrerPolicy="no-referrer"
-                        onError={() => setDiscArtFailed(true)}
-                        className="w-full h-full object-cover"
+                        onError={() => {
+                          if (currentTrack?.id) onArtError(currentTrack.id);
+                        }}
+                        className="w-full h-full object-cover blur-[2px] scale-110 saturate-110"
                       />
                     )}
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-full pointer-events-none"
+                      style={{
+                        background:
+                          "radial-gradient(circle at 35% 30%, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.03) 55%, rgba(16,12,24,0.24) 100%)",
+                      }}
+                    />
                     <div className="absolute inset-0 rounded-full ring-1 ring-inset ring-black/15 pointer-events-none" />
-                    <div className="absolute w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/60 bg-white/25 pointer-events-none" />
+                    <div className="absolute w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/60 bg-white/20 pointer-events-none" />
                     <div className="absolute w-3.5 h-3.5 rounded-full bg-gradient-to-br from-[#FFFFFF] via-[#D8CEE8] to-[#8C7CA8] border border-[#43345D]/40 shadow-sm" />
                   </div>
                 </div>
@@ -738,7 +928,9 @@ export default function PlayerDeckStage({
 
               {/* Realistic 1.58:1 Translucent Polycarbonate Cassette Shell */}
               <div
-                className="relative w-full max-w-[408px] aspect-[380/236] rounded-[14px] overflow-hidden shadow-[0_22px_46px_-10px_rgba(16,12,28,0.42),inset_0_1px_1px_rgba(255,255,255,0.88),inset_0_-2px_4px_rgba(0,0,0,0.18)] border text-left"
+                className={`relative w-full max-w-[408px] aspect-[380/236] rounded-[14px] overflow-hidden shadow-[0_22px_46px_-10px_rgba(16,12,28,0.42),inset_0_1px_1px_rgba(255,255,255,0.88),inset_0_-2px_4px_rgba(0,0,0,0.18)] border text-left ${
+                  isFlippingTape && !prefersReducedMotion ? "cassette-flip-active" : ""
+                }`}
                 style={{
                   borderColor: `color-mix(in srgb, ${shellTint} 55%, rgba(255,255,255,0.8))`,
                   background: `linear-gradient(155deg, color-mix(in srgb, ${shellTint} 26%, rgba(255,255,255,0.78)) 0%, color-mix(in srgb, ${shellTint} 16%, rgba(244,240,248,0.62)) 52%, color-mix(in srgb, ${shellTint} 28%, rgba(226,220,236,0.72)) 100%)`,
@@ -977,7 +1169,7 @@ export default function PlayerDeckStage({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2 text-[9px] font-mono text-[#1A181D]/65">
                           <span className="font-bold tracking-wider uppercase truncate">
-                            SIDE A · {displayFreq}
+                            SIDE {cassetteSide} · {displayFreq}
                           </span>
                           <span className="font-semibold tabular-nums shrink-0">
                             C-90 · {activeTrackNum}/{totalTrackNum}
@@ -1197,25 +1389,50 @@ export default function PlayerDeckStage({
                           isRecordSpinning ? "" : "is-paused"
                         }`}
                       >
-                        {/* Silk-Screened Top Disc Label (keeps polycarbonate inner clamping ring clear) */}
-                        {effectiveDiscArt && (
+                        {/* Silk-Screened Top Disc Label (uses clean square album cover, never vinyl pressing mockups) */}
+                        {cleanAlbumArt ? (
                           <div
-                            className="absolute inset-[8px] rounded-full overflow-hidden opacity-90 border border-white/55"
+                            className="absolute inset-[8px] rounded-full overflow-hidden opacity-92 border border-white/55"
                             style={{
                               WebkitMaskImage:
-                                "radial-gradient(circle at center, transparent 0 31%, black 32% 100%)",
+                                "radial-gradient(circle at center, transparent 0 28.5%, black 29.5% 100%)",
                               maskImage:
-                                "radial-gradient(circle at center, transparent 0 31%, black 32% 100%)",
+                                "radial-gradient(circle at center, transparent 0 28.5%, black 29.5% 100%)",
                             }}
                           >
                             <img
-                              src={effectiveDiscArt}
-                              alt=""
+                              src={cleanAlbumArt}
+                              alt={`${currentTrack?.title ?? "Album"} CD artwork`}
                               referrerPolicy="no-referrer"
-                              onError={() => setDiscArtFailed(true)}
+                              onError={() => {
+                                if (currentTrack) onArtError(currentTrack.id);
+                              }}
                               className="w-full h-full object-cover"
                             />
                             <div className="absolute inset-0 bg-gradient-to-tr from-white/15 via-transparent to-white/20 mix-blend-screen" />
+                          </div>
+                        ) : (
+                          <div
+                            className="absolute inset-[8px] rounded-full overflow-hidden border border-white/50 flex flex-col items-center justify-between py-3 px-4 text-center"
+                            style={{
+                              background: `linear-gradient(145deg, color-mix(in srgb, ${cdAccent} 22%, rgba(255,255,255,0.82)) 0%, rgba(235,239,246,0.78) 55%, color-mix(in srgb, ${cdAccent} 18%, rgba(218,224,236,0.84)) 100%)`,
+                              WebkitMaskImage:
+                                "radial-gradient(circle at center, transparent 0 28.5%, black 29.5% 100%)",
+                              maskImage:
+                                "radial-gradient(circle at center, transparent 0 28.5%, black 29.5% 100%)",
+                            }}
+                          >
+                            <span className="font-mono text-[8px] font-bold tracking-[0.18em] uppercase text-[#1A1E29]/70 truncate max-w-[72%]">
+                              {displayStation}
+                            </span>
+                            <div className="max-w-[78%]">
+                              <p className="font-display text-[10px] font-bold text-[#141720] truncate">
+                                {currentTrack?.title ?? "COMPACT DISC"}
+                              </p>
+                              <p className="text-[8px] font-medium text-[#1A1E29]/70 truncate">
+                                {currentTrack?.artist ?? "DIGITAL AUDIO"}
+                              </p>
+                            </div>
                           </div>
                         )}
 

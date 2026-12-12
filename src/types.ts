@@ -56,7 +56,7 @@ export interface BreakSource {
   url: string;
 }
 
-export type BreakKind = "intro" | "break" | "outro";
+export type BreakKind = "intro" | "break" | "outro" | "station-id";
 
 export interface BreakResponse {
   turns: BanterTurn[];
@@ -92,10 +92,64 @@ export type HostFormat = "duo" | "solo";
 
 export type BanterLength = "short" | "balanced" | "deep";
 
+export type VinylPressingType = "liquid" | "splatter" | "color";
+
+export type VinylSplatterStyle = "starburst" | "streaks" | "speckled" | "multicolor";
+
+export interface PressingVariant {
+  id: string;
+  label: string;
+  pressingType: VinylPressingType | null;
+  primaryHex: string;
+  secondaryHex: string | null;
+  splatterColors?: string[] | null;
+  splatterStyle?: VinylSplatterStyle | null;
+  isTranslucent?: boolean;
+  format: string;
+  vaultTag: string | null;
+  artUrl: string | null;
+  source: string;
+}
+
+export interface DiscArtMetadata {
+  discArtUrl: string | null;
+  vinylColorHex: string | null;
+  vinylSecondaryHex?: string | null;
+  splatterColors?: string[] | null;
+  splatterStyle?: VinylSplatterStyle | null;
+  isTranslucent?: boolean;
+  vinylColorLabel: string | null;
+  pressingType?: VinylPressingType | null;
+  pressingFormat: string | null;
+  source: "discogs" | "musicbrainz" | "web-search" | null;
+  variants?: PressingVariant[];
+}
+
+export interface CallInNote {
+  id: string;
+  callerName: string;
+  audioDataUrl: string;
+  mimeType: string;
+  durationSec: number;
+  transcript: string;
+  targetTrackId: "NEXT" | string;
+  createdAt: number;
+  aired?: boolean;
+}
+
+export interface ClockWeatherContext {
+  timeLabel: string;
+  daypart: "late night" | "early morning" | "morning" | "afternoon" | "evening";
+  weatherSummary?: string;
+  temperatureLabel?: string;
+}
+
 export type VinylColorMode =
   | "auto"
   | "black"
   | "album"
+  | "liquid"
+  | "splatter"
   | "ruby"
   | "cobalt"
   | "mint"
@@ -122,6 +176,39 @@ export interface StudioSettings {
   sfxChimeEnabled: boolean;
   sfxNeedleEnabled: boolean;
   youtubeFullSongs: boolean;
+  localWeatherInBreaks: boolean;
+}
+
+export interface ShareSnapshotPayload {
+  id?: string;
+  createdAt?: number;
+  showName: string;
+  banterMode: BanterMode;
+  tracks: Track[];
+  hosts: HostDuo;
+  settings: StudioSettings;
+  selectedPressings?: Record<string, PressingVariant>;
+  jCardNote?: string;
+}
+
+export interface LiveRoomState {
+  roomId: string;
+  showName: string;
+  banterMode: BanterMode;
+  tracks: Track[];
+  currentIndex: number;
+  phase: PlaybackPhase;
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  turns: BanterTurn[];
+  activeTurnIndex: number;
+  hosts: HostDuo;
+  settings: StudioSettings;
+  selectedPressings?: Record<string, PressingVariant>;
+  statusLine?: string;
+  listenerCount: number;
+  updatedAt: number;
 }
 
 export interface RecordedMixSegment {
@@ -188,6 +275,11 @@ export interface MiniBroadcastState {
   vinylColorMode: VinylColorMode;
   discArtUrl: string | null;
   vinylColorHex: string | null;
+  vinylSecondaryHex?: string | null;
+  splatterColors?: string[] | null;
+  splatterStyle?: VinylSplatterStyle | null;
+  isTranslucent?: boolean;
+  pressingType?: VinylPressingType | null;
   trackTitle: string;
   trackArtist: string;
   trackAlbum: string;
